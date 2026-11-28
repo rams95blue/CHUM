@@ -1,5 +1,9 @@
 # CHUM v1.2
-
+<p align="center">
+  <img src="docs/images/1.png">
+  <img src="docs/images/2.png">
+  <img src="docs/images/3.png">
+</p>
 **chum** (n.): bloody bait thrown in the water to pull sharks in. This bait is for Attack Shark keyboards, plus about 500 other magnetic boards.
 
 CHUM is an offline trainer for Rongyuan **RY5088 magnetic (Hall-effect) keyboards** (USB VID 3151). It replaces the qmk.top web driver and the stock X98 software.

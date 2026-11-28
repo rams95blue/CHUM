@@ -1,8 +1,8 @@
 # CHUM v1.2
 <p align="center">
-  <img src="docs/images/1.png">
-  <img src="docs/images/2.png">
-  <img src="docs/images/3.png">
+  <img src="docs/1.png">
+  <img src="docs/2.png">
+  <img src="docs/3.png">
 </p>
 **chum** (n.): bloody bait thrown in the water to pull sharks in. This bait is for Attack Shark keyboards, plus about 500 other magnetic boards.
 

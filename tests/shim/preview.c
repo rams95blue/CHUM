@@ -1,0 +1,186 @@
+/* preview.c - renders CHUM's real GUI painting code headless (software GDI shim) into PPM frames.
+ * Build: see tests/shim/make_previews.sh.  Not part of the shipped program. */
+#include "windows.h"
+#include <stdio.h>
+#include <stdlib.h>
+
+#define WinMain gui_WinMain
+#include "../../src/gui.c"
+#include "../../src/x98he_matrix.h"
+
+struct shim_wnd { int id, x, y, w, h, enabled; char cls[32]; LONG_PTR user; char *text; HWND parent; HDC surf; HBITMAP sb; };
+static struct shim_wnd WN[160]; static int NW;
+static HDC g_screen; static struct shim_wnd *g_mainw;
+void shim_save_ppm(HDC d, const char *path);
+
+static HWND mkw(LPCSTR cls, int x, int y, int w, int h, HWND parent, int id) {
+    struct shim_wnd *s = &WN[NW++]; memset(s, 0, sizeof *s);
+    snprintf(s->cls, sizeof s->cls, "%s", cls ? cls : ""); s->x = x; s->y = y; s->w = w; s->h = h; s->parent = parent; s->id = id;
+    s->enabled = 1; s->text = calloc(1, 1); return s;
+}
+HWND CreateWindowA(LPCSTR c, LPCSTR t, DWORD st, int x, int y, int w, int h, HWND p, HMENU m, HINSTANCE i, LPVOID l) {
+    (void)t; (void)st; (void)i; (void)l; return mkw(c, x, y, w, h, p, (int)(intptr_t)m);
+}
+HWND CreateWindowExA(DWORD e, LPCSTR c, LPCSTR t, DWORD st, int x, int y, int w, int h, HWND p, HMENU m, HINSTANCE i, LPVOID l) { (void)e; return CreateWindowA(c, t, st, x, y, w, h, p, m, i, l); }
+HWND CreateWindowExW(DWORD e, LPCWSTR c, LPCWSTR t, DWORD st, int x, int y, int w, int h, HWND p, HMENU m, HINSTANCE i, LPVOID l) { (void)e; (void)c; (void)t; (void)st; (void)i; (void)l; return mkw("W", x, y, w, h, p, (int)(intptr_t)m); }
+LRESULT SendMessageA(HWND h, UINT m, WPARAM w, LPARAM l) {
+    (void)w;
+    if (h && m == EM_REPLACESEL && l) { const char *add = (const char *)l; size_t a = strlen(h->text), b = strlen(add); h->text = realloc(h->text, a + b + 1); memcpy(h->text + a, add, b + 1); }
+    return 0;
+}
+LRESULT SendMessageW(HWND h, UINT m, WPARAM w, LPARAM l) { (void)h; (void)m; (void)w; (void)l; return 0; }
+BOOL PostMessageA(HWND h, UINT m, WPARAM w, LPARAM l) { (void)h; (void)w; if (m == WM_APP_LOG) { append_log((char *)l); free((void *)l); } return 1; }
+HWND GetDlgItem(HWND p, int id) { for (int i = 0; i < NW; i++) if (WN[i].parent == p && WN[i].id == id) return &WN[i]; return NULL; }
+int GetDlgCtrlID(HWND h) { return h ? h->id : 0; }
+BOOL EnableWindow(HWND h, BOOL on) { if (h) h->enabled = on; return 1; }
+BOOL IsWindowEnabled(HWND h) { return h ? h->enabled : 0; }
+LONG_PTR SetWindowLongPtrA(HWND h, int i, LONG_PTR v) { if (!h) return 0; if (i == GWLP_USERDATA) { LONG_PTR o = h->user; h->user = v; return o; } return 0; }
+LONG_PTR GetWindowLongPtrA(HWND h, int i) { return h && i == GWLP_USERDATA ? h->user : 0; }
+BOOL SetWindowTextA(HWND h, LPCSTR s) { if (h) { free(h->text); h->text = strdup(s); } return 1; }
+int GetWindowTextA(HWND h, LPSTR b, int n) { snprintf(b, (size_t)n, "%s", h ? h->text : ""); return (int)strlen(b); }
+int GetWindowTextLengthA(HWND h) { return h ? (int)strlen(h->text) : 0; }
+BOOL InvalidateRect(HWND h, const RECT *r, BOOL e) { (void)h; (void)r; (void)e; return 1; }
+BOOL RedrawWindow(HWND h, const RECT *r, void *g, UINT f) { (void)h; (void)r; (void)g; (void)f; return 1; }
+HDC BeginPaint(HWND h, PAINTSTRUCT *ps) {
+    h->surf = CreateCompatibleDC(NULL); h->sb = CreateCompatibleBitmap(NULL, h->w, h->h); SelectObject(h->surf, h->sb);
+    ps->hdc = h->surf; ps->rcPaint.left = ps->rcPaint.top = 0; ps->rcPaint.right = h->w; ps->rcPaint.bottom = h->h; return h->surf;
+}
+BOOL EndPaint(HWND h, const PAINTSTRUCT *ps) {
+    (void)ps; int ox = h == g_mainw ? 0 : h->x, oy = h == g_mainw ? 0 : h->y;
+    BitBlt(g_screen, ox, oy, h->w, h->h, h->surf, 0, 0, SRCCOPY); DeleteObject(h->sb); DeleteDC(h->surf); return 1;
+}
+BOOL GetClientRect(HWND h, RECT *r) { r->left = r->top = 0; r->right = h->w; r->bottom = h->h; return 1; }
+HWND GetParent(HWND h) { return h ? h->parent : NULL; }
+BOOL SetPropA(HWND h, LPCSTR n, HANDLE v) { (void)h; (void)n; (void)v; return 1; }
+HANDLE GetPropA(HWND h, LPCSTR n) { (void)h; (void)n; return NULL; }
+LRESULT CallWindowProcA(WNDPROC p, HWND h, UINT m, WPARAM w, LPARAM l) { return p ? p(h, m, w, l) : 0; }
+LRESULT DefWindowProcA(HWND h, UINT m, WPARAM w, LPARAM l) { (void)h; (void)m; (void)w; (void)l; return 0; }
+LRESULT DefWindowProcW(HWND h, UINT m, WPARAM w, LPARAM l) { (void)h; (void)m; (void)w; (void)l; return 0; }
+BOOL TrackMouseEvent(TRACKMOUSEEVENT *t) { (void)t; return 1; }
+UINT_PTR SetTimer(HWND h, UINT_PTR i, UINT e, void *f) { (void)h; (void)e; (void)f; return i; }
+BOOL KillTimer(HWND h, UINT_PTR i) { (void)h; (void)i; return 1; }
+void PostQuitMessage(int c) { (void)c; }
+BOOL DestroyWindow(HWND h) { (void)h; return 1; }
+BOOL ShowWindow(HWND h, int s) { (void)h; (void)s; return 1; }
+BOOL UpdateWindow(HWND h) { (void)h; return 1; }
+BOOL MoveWindow(HWND h, int x, int y, int w, int hh, BOOL r) { (void)h; (void)x; (void)y; (void)w; (void)hh; (void)r; return 1; }
+int MessageBoxA(HWND h, LPCSTR t, LPCSTR c, UINT f) { (void)h; (void)t; (void)c; (void)f; return IDYES; }
+BOOL ScreenToClient(HWND h, POINT *p) { (void)h; (void)p; return 1; }
+BOOL GetMessageA(MSG *m, HWND h, UINT a, UINT b) { (void)m; (void)h; (void)a; (void)b; return 0; }
+BOOL TranslateMessage(const MSG *m) { (void)m; return 1; }
+LRESULT DispatchMessageA(const MSG *m) { (void)m; return 0; }
+WORD RegisterClassA(const WNDCLASSA *c) { (void)c; return 1; }
+WORD RegisterClassW(const WNDCLASSW *c) { (void)c; return 1; }
+WORD RegisterClassExA(const WNDCLASSEXA *c) { (void)c; return 1; }
+HCURSOR LoadCursor(HINSTANCE i, LPCSTR n) { (void)i; (void)n; return NULL; }
+HICON LoadIconA(HINSTANCE i, LPCSTR n) { (void)i; (void)n; return NULL; }
+int GetSystemMetrics(int i) { (void)i; return 32; }
+BOOL SystemParametersInfoA(UINT a, UINT b, void *c, UINT d) { (void)a; (void)b; (void)c; (void)d; return 1; }
+BOOL ChooseColorA(CHOOSECOLORA *c) { (void)c; return 0; }
+BOOL GetOpenFileNameA(OPENFILENAMEA *o) { (void)o; return 0; }
+BOOL GetSaveFileNameA(OPENFILENAMEA *o) { (void)o; return 0; }
+BOOL PlaySoundA(LPCSTR s, HMODULE m, DWORD f) { (void)s; (void)m; (void)f; return 1; }
+HANDLE CreateThread(void *a, size_t s, LPTHREAD_START_ROUTINE f, LPVOID p, DWORD fl, DWORD *id) { (void)a; (void)s; (void)f; (void)p; (void)fl; (void)id; return NULL; }
+BOOL CloseHandle(HANDLE h) { (void)h; return 1; }
+DWORD GetTickCount(void) { return 1234; }
+DWORD GetModuleFileNameA(HMODULE m, LPSTR b, DWORD n) { (void)m; snprintf(b, n, "C:\\chum\\CHUM.exe"); return 1; }
+BOOL CreateDirectoryA(LPCSTR p, void *s) { (void)p; (void)s; return 1; }
+HMODULE LoadLibraryA(LPCSTR n) { (void)n; return NULL; }
+void *GetProcAddress(HMODULE m, LPCSTR n) { (void)m; (void)n; return NULL; }
+const void *chum_music_wav(size_t *len) { *len = 0; return NULL; }
+
+/* ---- composite one frame of the whole window */
+static void frame_out(const char *path) {
+    PAINTSTRUCT ps;
+    main_proc(g_mainw, WM_PAINT, 0, 0);
+    for (int i = 0; i < NW; i++) {
+        struct shim_wnd *c = &WN[i]; if (c->parent != g_mainw) continue;
+        if (!strcmp(c->cls, "ChumMap")) map_proc(c, WM_PAINT, 0, 0);
+        else if (!strcmp(c->cls, "ChumSeg")) seg_proc(c, WM_PAINT, 0, 0);
+        else if (!strcmp(c->cls, "BUTTON")) {
+            HDC dc = BeginPaint(c, &ps);
+            DRAWITEMSTRUCT d; memset(&d, 0, sizeof d); d.CtlID = (UINT)c->id; d.hwndItem = c; d.hDC = dc;
+            d.rcItem.right = c->w; d.rcItem.bottom = c->h; d.itemState = c->enabled ? 0 : ODS_DISABLED;
+            draw_button(&d); EndPaint(c, &ps);
+        } else if (!strcmp(c->cls, "EDIT")) {
+            HDC dc = BeginPaint(c, &ps);
+            HBRUSH br = (HBRUSH)main_proc(g_mainw, WM_CTLCOLOREDIT, (WPARAM)dc, (LPARAM)c);
+            RECT r = { 0, 0, c->w, c->h }; FillRect(dc, &r, br);
+            if (c == g_log) {      /* last three lines */
+                SelectObject(dc, g_fontsm); const char *t = c->text, *ln[64]; int n = 0; ln[n++] = t;
+                for (const char *q = t; *q && n < 64; q++) if (*q == '\n') ln[n++] = q + 1;
+                for (int k = n > 3 ? n - 3 : 0, row = 0; k < n; k++, row++) {
+                    const char *e = strchr(ln[k], '\r'); int len = e ? (int)(e - ln[k]) : (int)strlen(ln[k]);
+                    TextOutA(dc, 2, 1 + row * 13, ln[k], len);
+                }
+            } else { SelectObject(dc, g_fontb); RECT tr = r; DrawTextA(dc, c->text, -1, &tr, DT_CENTER | DT_VCENTER | DT_SINGLELINE); }
+            EndPaint(c, &ps);
+        }
+    }
+    shim_save_ppm(g_screen, path);
+}
+static void tick(int n) { for (int i = 0; i < n; i++) main_proc(g_mainw, WM_TIMER, TIMER_ANIM, 0); }
+static void push_state(int ok, uint32_t id, const char *model, const uint8_t *matrix) {
+    dev_state *s = calloc(1, sizeof *s);
+    s->ok = ok; s->id = id; s->usb = 0x0105; s->pid = 0x5029; s->step = 100; s->fam = 'R'; s->known = 1; s->rate = 8000;
+    snprintf(s->model, sizeof s->model, "%s", model);
+    if (matrix) { memcpy(s->base, matrix, sizeof s->base); s->base_ok = 1; }
+    s->have_mag = ok;
+    for (int p = 0; p < RY_POS; p++) { s->mag.act[p] = 120 + (p * 37) % 200; s->mag.rel[p] = 110; s->mag.rtp[p] = 15; s->mag.rtr[p] = 20; s->mag.mode[p] = (p % 9 == 0) ? 0x80 : 0; }
+    main_proc(g_mainw, WM_APP_STATE, J_CONNECT, (LPARAM)s);
+    main_proc(g_mainw, WM_APP_DONE, 0, 0);
+}
+static void strip(uint8_t *m, int lo, int hi) { for (int p = 0; p < RY_POS; p++) { int u = m[p * 4 + 2]; if (m[p * 4] == 0 && u >= lo && u <= hi) m[p * 4 + 2] = 0; } }
+
+int main(int argc, char **argv) {
+    const char *out = argc > 1 ? argv[1] : "build/prev";
+    char p[512];
+    srand(7);
+    g_dpi = 96;
+    g_font = mkfont(9, FW_NORMAL, "Consolas"); g_fontb = mkfont(9, FW_BOLD, "Consolas"); g_fontsm = mkfont(8, FW_NORMAL, "Consolas");
+    g_fontscroll = mkfont(13, FW_BOLD, "Consolas"); g_fonttitle = mkfont(9, FW_BOLD, "Consolas");
+    theme_compute(); fx_init();
+    for (int l = 0; l < 3; l++) for (int i = 0; i < 60; i++) { g_star[l][i][0] = (float)(rand() % WIN_W); g_star[l][i][1] = (float)(rand() % (HDR_H - 4)); }
+    load_resources();
+    ry_init(&A.ry, NULL, gui_log, NULL);
+    g_screen = CreateCompatibleDC(NULL); SelectObject(g_screen, CreateCompatibleBitmap(NULL, WIN_W, WIN_H));
+    g_mainw = mkw("ChumMain", 0, 0, WIN_W, WIN_H, NULL, 0);
+    main_proc(g_mainw, WM_CREATE, 0, 0);
+    g_music = 1; g_wav_ready = 1;
+
+    /* 1: offline, clean logo then a glitch burst */
+    tick(40); g_gl_left = 0; g_gl_next = 999;
+    snprintf(p, sizeof p, "%s_01_idle.ppm", out); frame_out(p);
+    g_gl_left = 6; g_gl_pow = 1.0f; srand(3);
+    snprintf(p, sizeof p, "%s_01b_glitch.ppm", out); frame_out(p);
+    srand(11); g_gl_left = 8; g_gl_pow = 0.7f;
+    snprintf(p, sizeof p, "%s_01c_glitch.ppm", out); frame_out(p);
+    g_gl_left = 0; g_gl_next = 999;
+
+    /* 2: link up on the X98HE: chum in the water */
+    push_state(1, 2964, "Attack Shark X98HE", X98HE_MATRIX);
+    tick(16); snprintf(p, sizeof p, "%s_02a_chum_drop.ppm", out); frame_out(p);
+    for (int f = 0; f < 36; f++) { tick(3); g_gl_next = 999; snprintf(p, sizeof p, "%s_gif_%02d.ppm", out, f); frame_out(p); }
+    tick(140); g_gl_next = 999; snprintf(p, sizeof p, "%s_02b_water.ppm", out); frame_out(p);
+
+    /* 3: writing - the shark is feeding */
+    g_busy = 1; g_feed = 2; tick(40); g_gl_left = 0; g_gl_next = 999;
+    snprintf(p, sizeof p, "%s_03_blood.ppm", out); frame_out(p);
+    main_proc(g_mainw, WM_APP_DONE, 0, 0); tick(120);
+
+    /* 4: other boards: art generated from the part number */
+    uint8_t m75[512]; memcpy(m75, X98HE_MATRIX, 512); strip(m75, 0x53, 0x63);
+    push_state(1, 2600, "MonsGeek M1 V5 HE (example)", m75);
+    tick(30); g_gl_left = 0; g_gl_next = 999; snprintf(p, sizeof p, "%s_04_generic_2600.ppm", out); frame_out(p);
+    uint8_t m60[512]; memcpy(m60, m75, 512); strip(m60, 0x3A, 0x52); strip(m60, 0x29, 0x29); strip(m60, 0x35, 0x35);
+    for (int k = 0; k < 512; k += 4) if (m60[k + 2] == 0x35) m60[k + 2] = 0x29;
+    { uint8_t *e = m60; for (int k = 0; k < 512; k += 4) if (e[k + 2] == 0x2A) break; }
+    push_state(1, 1843, "60% board (example)", m60);
+    tick(10); g_gl_left = 0; g_gl_next = 999; snprintf(p, sizeof p, "%s_05_generic_1843.ppm", out); frame_out(p);
+
+    /* 5: cut the line - back to blue */
+    { dev_state *s = calloc(1, sizeof *s); main_proc(g_mainw, WM_APP_STATE, J_DISCONNECT, (LPARAM)s); main_proc(g_mainw, WM_APP_DONE, 0, 0); }
+    tick(160); g_gl_left = 0; g_gl_next = 999; snprintf(p, sizeof p, "%s_06_cut.ppm", out); frame_out(p);
+    puts("frames written");
+    return 0;
+}

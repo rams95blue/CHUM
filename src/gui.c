@@ -1,0 +1,1453 @@
+/* gui.c - CHUM GUI: keygen / cracktro style front end (pure Win32 + GDI, double-buffered).
+ * Header: chrome logo over a parallax starfield and copper bars.  Body: glitched key map you can click,
+ * NFO-style panels, INFO line that explains whatever is under the mouse, sine-wave greetz scroller.
+ * All keyboard I/O runs on a worker thread. */
+#define WIN32_LEAN_AND_MEAN
+#define _WIN32_WINNT 0x0601
+#include <windows.h>
+#include <windowsx.h>
+#include <commdlg.h>
+#include <mmsystem.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <math.h>
+#include <time.h>
+#include "app.h"
+#include "kbart_map.h"
+#include "help_text.h"
+
+const void *chum_music_wav(size_t *len);
+
+/* ------------------------------------------------------------------ palette */
+/* three themes, cross-faded every frame:
+ *   IDLE  - no link: blue terminal
+ *   WATER - link up: "chum in the water", teal / aquamarine, underwater scene
+ *   BLOOD - a write is in progress: the shark is feeding */
+enum { P_VOID, P_PANEL, P_GRID, P_BORDER, P_BORDER2, P_ACCENT, P_CYAN, P_ICE, P_TEXT, P_DIM, P_DEEP, P_N };
+static const COLORREF PAL[3][P_N] = {
+    { RGB(0, 2, 8),  RGB(2, 7, 18),  RGB(7, 16, 34),  RGB(28, 64, 120),  RGB(12, 30, 62), RGB(46, 155, 255), RGB(64, 214, 255),
+      RGB(205, 238, 255), RGB(150, 190, 230), RGB(64, 96, 140),  RGB(1, 6, 16) },
+    { RGB(0, 22, 30), RGB(2, 32, 42), RGB(6, 46, 58), RGB(30, 140, 150), RGB(10, 66, 76), RGB(30, 210, 190), RGB(90, 250, 226),
+      RGB(215, 255, 248), RGB(150, 222, 212), RGB(60, 140, 140), RGB(0, 14, 20) },
+    { RGB(16, 0, 3), RGB(24, 3, 7),  RGB(40, 8, 14),  RGB(150, 26, 40),  RGB(70, 10, 18), RGB(225, 40, 52),  RGB(255, 92, 92),
+      RGB(255, 222, 222), RGB(232, 160, 160), RGB(140, 60, 70),  RGB(12, 0, 2) },
+};
+static COLORREF g_pal[P_N];
+static float g_tw = 0, g_tb = 0;          /* water / blood cross-fade 0..1 */
+#define C_VOID    g_pal[P_VOID]
+#define C_PANEL   g_pal[P_PANEL]
+#define C_GRID    g_pal[P_GRID]
+#define C_BORDER  g_pal[P_BORDER]
+#define C_BORDER2 g_pal[P_BORDER2]
+#define C_ACCENT  g_pal[P_ACCENT]
+#define C_CYAN    g_pal[P_CYAN]
+#define C_ICE     g_pal[P_ICE]
+#define C_TEXT    g_pal[P_TEXT]
+#define C_DIM     g_pal[P_DIM]
+#define C_DEEP    g_pal[P_DEEP]
+#define C_HOT     RGB(255, 255, 255)
+#define SURF 24                           /* water surface line in the header (unscaled px) */
+
+#define WIN_W 1000
+#define WIN_H 806
+#define HDR_H 128
+#define MAP_X 60
+#define MAP_Y 156
+
+enum {
+    ID_CONNECT = 100, ID_ACT, ID_REL, ID_RT, ID_RTP, ID_RTR, ID_RATE, ID_INJECT, ID_READ,
+    ID_LMODE, ID_BRIGHT, ID_SPEED, ID_SPECTRUM, ID_COLOR, ID_TRANSMIT,
+    ID_SNIFF, ID_KILL, ID_BACKUP, ID_RESTORE, ID_DRY, ID_LOG,
+    ID_SEL_ALL, ID_SEL_WASD, ID_SEL_NONE, ID_SEL_INV, ID_MAP,
+    ID_HELP, ID_MUSIC, ID_MIN, ID_CLOSE
+};
+#define WM_APP_MUSIC (WM_APP + 5)
+#define WM_APP_LOG   (WM_APP + 1)
+#define WM_APP_STATE (WM_APP + 2)
+#define WM_APP_DONE  (WM_APP + 3)
+#define WM_APP_HOVER (WM_APP + 4)
+#define TIMER_ANIM   1
+
+/* ------------------------------------------------------------------ state */
+typedef struct {
+    int ok; uint32_t id; char model[96]; char fam; int known; uint16_t usb, pid; int step, top_dz;
+    ry_mag mag; int have_mag;
+    uint8_t base[RY_POS * 4]; int base_ok;
+    int rate; ry_led led; int have_led;
+} dev_state;
+
+static HINSTANCE g_inst;
+static HWND g_main, g_log, g_map, g_edit[4];
+static HFONT g_font, g_fontb, g_fontsm, g_fontscroll, g_fonttitle;
+static int g_dpi = 96;
+static app_t A;
+static volatile LONG g_busy = 0;
+static dev_state g_state;
+static HWND g_hover = NULL;
+static int g_anim = 0, g_dry = 0, g_rt = 0, g_rainbow = 1, g_music = 1;   /* music on by default (volume 0.25 baked in) */
+static const void *g_wav; static volatile LONG g_wav_ready = 0;
+static int g_feed = 0, g_feed_hold = 0; static float g_feed_lvl = 0; /* 2 = real write, 1 = dry-run write */
+static int g_ratesel = 0, g_lmodesel = 4;
+static COLORREF g_color = RGB(46, 155, 255);
+static COLORREF g_custom[16];
+static char g_status[64] = "OFFLINE", g_sniff[64] = "not run", g_info[300] = "";
+static int g_hovkey = -1;                 /* art mode: hotspot index; grid mode: matrix position */
+static int g_selhot[KBART_NHOT];           /* art mode selection */
+static int g_selpos[RY_POS];              /* grid mode selection */
+static int g_hotpos[KBART_NHOT];          /* hotspot -> matrix position (-1 unknown) */
+static HBITMAP g_art, g_logo, g_logo_r, g_logo_c; static int g_logo_w, g_logo_h;
+static HBITMAP g_genart, g_mapbg; static int g_gen_ok = 0, g_mapbg_kind = -1; static uint32_t g_gen_id;
+typedef struct { short x, y, w, h; } krect;
+static krect g_genr[RY_POS];          /* generated-art key rectangles, unscaled */
+static float g_star[3][60][2];
+
+static const int RATES[] = { 8000, 4000, 2000, 1000, 500, 250, 125 };
+static const int LMODES[] = { 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 14, 15, 16, 17, 18, 19, 23, 24 };
+#define NLMODES ((int)(sizeof LMODES / sizeof LMODES[0]))
+
+static int S(int v) { return MulDiv(v, g_dpi, 96); }
+static RECT R(int x, int y, int w, int h) { RECT r = { S(x), S(y), S(x + w), S(y + h) }; return r; }
+static int art_mode(void) { return !g_state.ok || g_state.id == 2964; }
+static int gen_mode(void) { return !art_mode() && g_gen_ok; }       /* other boards: art generated from the part number */
+
+/* ------------------------------------------------------------------ help strings (INFO line) */
+static const char *help_for(int id) {
+    switch (id) {
+    case ID_CONNECT:  return g_state.ok ? "CUT THE LINE: closes the USB channel to the keyboard and drops back to offline. Nothing is written."
+                                    : "ESTABLISH LINK: finds the keyboard on USB and READS its settings. Nothing is written. Plug in by cable first.";
+    case ID_ACT:      return "ACTUATION (mm): how deep a key travels before it registers. Lower = faster & twitchier, higher = fewer accidental presses.";
+    case ID_REL:      return "RELEASE (mm): the depth at which the key counts as let go again (normal mode). Usually a bit above the actuation point.";
+    case ID_RT:       return "RAPID TRIGGER: key resets the instant it starts rising and re-fires the instant it goes down again - no fixed points. Great for games.";
+    case ID_RTP:      return "RT PRESS (mm): with rapid trigger on, how far the key must move DOWN to fire again. Smaller = more sensitive.";
+    case ID_RTR:      return "RT RELEASE (mm): with rapid trigger on, how far the key must move UP to reset. Smaller = faster counter-strafing.";
+    case ID_RATE:     return "POLL RATE: how often the keyboard reports to the PC. 8000 Hz = lowest latency; 1000 Hz is lighter on CPU / older games. Right-click = back.";
+    case ID_INJECT:   return "INJECT: writes actuation / release / rapid trigger / poll rate to the SELECTED keys (none selected = all keys). Backup first, then verify.";
+    case ID_READ:     return "READ BACK: re-reads everything from the keyboard and refreshes the panels and the key map. Read-only.";
+    case ID_LMODE:    return "MODE: the lighting effect stored on the keyboard (Static, Breath, Wave, Ripple, Reactive...). Left-click next, right-click previous.";
+    case ID_BRIGHT:   return "BRIGHTNESS: 5 steps. Click or drag on the bar. 0 = dimmest, not off - pick mode 'Off' to switch lighting off.";
+    case ID_SPEED:    return "SPEED: animation speed of the lighting effect, 5 steps. Ignored by static modes.";
+    case ID_SPECTRUM: return "SPECTRUM: RAINBOW lets the effect cycle colours; MONO uses the single colour from the swatch next to it.";
+    case ID_COLOR:    return "COLOUR: pick the single colour used in MONO mode. Opens the Windows colour picker (blue presets included).";
+    case ID_TRANSMIT: return "TRANSMIT: writes the lighting mode, brightness, speed and colour to the keyboard.";
+    case ID_SNIFF:    return "SNIFF 15s: listens to the keyboard's hidden vendor channels while you type, to see if it streams key data on the side. Read-only.";
+    case ID_KILL:     return "KILL STREAM: tells the keyboard to stop its analog key-travel stream (command 0x1B 00), closing that side channel.";
+    case ID_BACKUP:   return "DUMP BACKUP: saves every readable setting (keys, magnetic switches, lighting, options) to a plain text file. Read-only.";
+    case ID_RESTORE:  return "RESTORE: writes a CHUM backup file back to the keyboard. Refuses backups made from a different model.";
+    case ID_DRY:      return "DRY RUN: when ON, nothing is sent - CHUM prints the exact packets it WOULD write in the terminal. Safe for testing.";
+    case ID_SEL_ALL:  return "ALL: select every key on the map. Changes from INJECT then apply to the whole keyboard.";
+    case ID_SEL_WASD: return "WASD: select W, A, S, D - the usual keys to give rapid trigger in shooters.";
+    case ID_SEL_NONE: return "NONE: clear the selection. With nothing selected, INJECT applies to all keys.";
+    case ID_SEL_INV:  return "INVERT: flip the selection (selected keys become unselected and vice versa).";
+    case ID_MAP:      return "KEY MAP: click keys to select/unselect them, right-click to select only that key. Bars = actuation depth, RT tag = rapid trigger on.";
+    case ID_HELP:     return "README.NFO: full guide to every feature, plus what CHUM does and does not do.";
+    case ID_MUSIC:    return "MUSIC: on by default at 25% volume. Toggles the built-in chiptune (synthesised in code at startup, no files, no network).";
+    case ID_MIN:      return "Minimise CHUM.";
+    case ID_CLOSE:    return "Quit CHUM. Nothing keeps running in the background.";
+    case ID_LOG:      return "TERMINAL: every action and every packet decision is logged here.";
+    }
+    return "hover anything to learn what it does.";
+}
+
+/* ------------------------------------------------------------------ logging (worker -> UI) */
+static void gui_log(void *ctx, const char *line) {
+    (void)ctx;
+    size_t n = strlen(line);
+    char *p = (char *)malloc(n + 16);
+    if (!p) return;
+    time_t t = time(NULL); struct tm *tm = localtime(&t);
+    snprintf(p, n + 16, "%02d:%02d:%02d %s", tm->tm_hour, tm->tm_min, tm->tm_sec, line);
+    PostMessageA(g_main, WM_APP_LOG, 0, (LPARAM)p);
+}
+#define LOG(...) ry_logf(&A.ry, __VA_ARGS__)
+
+static void append_log(const char *s) {
+    int len = GetWindowTextLengthA(g_log);
+    if (len > 120000) { SendMessageA(g_log, EM_SETSEL, 0, 40000); SendMessageA(g_log, EM_REPLACESEL, FALSE, (LPARAM)""); len = GetWindowTextLengthA(g_log); }
+    SendMessageA(g_log, EM_SETSEL, (WPARAM)len, (LPARAM)len);
+    SendMessageA(g_log, EM_REPLACESEL, FALSE, (LPARAM)(len ? "\r\n> " : "> "));
+    SendMessageA(g_log, EM_REPLACESEL, FALSE, (LPARAM)s);
+}
+
+/* ------------------------------------------------------------------ jobs */
+typedef enum { J_CONNECT, J_INJECT, J_READ, J_TRANSMIT, J_SNIFF, J_KILL, J_BACKUP, J_RESTORE, J_DISCONNECT } jobkind;
+static int is_write_job(int k) { return k == J_INJECT || k == J_TRANSMIT || k == J_KILL || k == J_RESTORE; }
+enum { D_ACT = 1, D_REL = 2, D_RT = 4, D_RTP = 8, D_RTR = 16, D_RATE = 32 };
+typedef struct {
+    jobkind k; int dry; int dirty;
+    double act, rel, rtp, rtr; int rt, rate; char keys[2048];
+    ry_led led; char path[MAX_PATH];
+} job;
+
+static void read_state(dev_state *s) {
+    memset(s, 0, sizeof *s);
+    s->ok = A.have_device; if (!s->ok) return;
+    s->id = A.ry.dev_id; s->usb = A.ry.usb_ver; s->pid = A.cfg.pid; s->step = A.ry.step; s->top_dz = A.ry.top_dz;
+    s->fam = A.ry.model->fam; s->known = A.ry.model->known;
+    snprintf(s->model, sizeof s->model, "%s", A.ry.model->name);
+    A.base_ok = 0;
+    if (app_load_base(&A)) { memcpy(s->base, A.base, sizeof s->base); s->base_ok = 1; }
+    s->have_mag = ry_read_mag(&A.ry, &s->mag);
+    s->rate = ry_get_report_rate(&A.ry);
+    s->have_led = ry_get_led(&A.ry, &s->led);
+}
+
+
+static DWORD WINAPI worker(LPVOID p) {
+    job *j = (job *)p;
+    A.ry.dry_run = j->dry;
+    int refresh = 1;
+    switch (j->k) {
+    case J_CONNECT:
+        app_close(&A); A.base_ok = 0;
+        LOG("scanning VID 3151 for the config channel ...");
+        if (app_open(&A, 0)) { app_info(&A); LOG("link up. %d boards in the catalogue. all reads done - nothing written.", ry_catalogue_count()); }
+        break;
+    case J_READ: LOG("reading back ..."); break;
+    case J_INJECT: {
+        int n = 0, d = j->dirty;
+        LOG("target keys: %s", j->keys[0] ? j->keys : "all");
+        if ((d & D_ACT) && j->act > 0) n += app_set_travel(&A, MAG_ACTUATION, j->act, j->keys);
+        if ((d & D_REL) && j->rel > 0) n += app_set_travel(&A, MAG_RELEASE, j->rel, j->keys);
+        if (d & (D_RT | D_RTP | D_RTR))
+            n += app_set_rt(&A, j->rt, (j->rt && (d & D_RTP)) ? j->rtp : 0, (j->rt && (d & D_RTR)) ? j->rtr : 0, j->keys);
+        if ((d & D_RATE) && app_gate(&A, CAP_RATE) && app_before_write(&A)) n += ry_set_report_rate(&A.ry, j->rate);
+        LOG(n ? "payload %s." : "nothing changed - no packets sent.", j->dry ? "SIMULATED (dry run)" : "delivered");
+        break; }
+    case J_TRANSMIT:
+        if (app_gate(&A, CAP_LIGHT) && app_before_write(&A) && ry_set_led(&A.ry, &j->led))
+            LOG("photons -> %s  bright %d  speed %d %s", ry_light_name(j->led.mode), j->led.bright, j->led.speed, j->dry ? "(dry run)" : "");
+        break;
+    case J_SNIFF: {
+        int had = A.have_device;
+        if (had) { hid_close(A.ry.dev); A.ry.dev = NULL; }
+        app_privacy_listen(&A, 15, 1);
+        if (had) { A.ry.dev = hid_open_path(A.cfg.path); if (!A.ry.dev) A.have_device = 0; }
+        refresh = 0;
+        break; }
+    case J_KILL:
+        if (app_gate(&A, CAP_MAG) && app_before_write(&A) && ry_set_mag_stream(&A.ry, 0)) LOG("analog key-travel stream: OFF %s", j->dry ? "(dry run)" : "");
+        refresh = 0; break;
+    case J_BACKUP: app_backup(&A, j->path); refresh = 0; break;
+    case J_DISCONNECT:
+        app_close(&A); A.base_ok = 0;
+        LOG("line cut. USB channel closed - the keyboard keeps whatever it has stored.");
+        refresh = 0; break;
+    case J_RESTORE: app_restore(&A, j->path, 0); break;
+    }
+    dev_state *s = (dev_state *)calloc(1, sizeof *s);
+    if (s) { if (A.have_device && refresh) read_state(s); else { *s = g_state; s->ok = A.have_device; } }
+    PostMessageA(g_main, WM_APP_STATE, (WPARAM)j->k, (LPARAM)s);
+    PostMessageA(g_main, WM_APP_DONE, 0, 0);
+    free(j);
+    return 0;
+}
+
+static void enable_all(BOOL on);
+static int g_dirty = 0, g_suppress = 0;
+
+static void start_job(job *j) {
+    if (InterlockedCompareExchange(&g_busy, 1, 0)) { free(j); return; }
+    j->dry = g_dry;
+    enable_all(FALSE);
+    snprintf(g_status, sizeof g_status, "WORKING");
+    if (is_write_job(j->k)) g_feed = j->dry ? 1 : 2;
+    HANDLE h = CreateThread(NULL, 0, worker, j, 0, NULL);
+    if (h) CloseHandle(h); else { InterlockedExchange(&g_busy, 0); enable_all(TRUE); free(j); }
+}
+
+/* ------------------------------------------------------------------ GDI helpers */
+static void fill(HDC dc, RECT r, COLORREF c) { SetDCBrushColor(dc, c); FillRect(dc, &r, (HBRUSH)GetStockObject(DC_BRUSH)); }
+static void frame(HDC dc, RECT r, COLORREF c) {
+    HPEN p = CreatePen(PS_SOLID, 1, c); HGDIOBJ op = SelectObject(dc, p); HGDIOBJ ob = SelectObject(dc, GetStockObject(NULL_BRUSH));
+    Rectangle(dc, r.left, r.top, r.right, r.bottom); SelectObject(dc, op); SelectObject(dc, ob); DeleteObject(p);
+}
+static void hline(HDC dc, int x1, int x2, int y, COLORREF c) { RECT r = { x1, y, x2, y + 1 }; fill(dc, r, c); }
+static void vline(HDC dc, int x, int y1, int y2, COLORREF c) { RECT r = { x, y1, x + 1, y2 }; fill(dc, r, c); }
+static COLORREF mix(COLORREF a, COLORREF b, double t) {
+    if (t < 0) { t = 0; } if (t > 1) { t = 1; }
+    return RGB((int)(GetRValue(a) + (GetRValue(b) - GetRValue(a)) * t), (int)(GetGValue(a) + (GetGValue(b) - GetGValue(a)) * t),
+               (int)(GetBValue(a) + (GetBValue(b) - GetBValue(a)) * t));
+}
+static void textA(HDC dc, int x, int y, const char *s, COLORREF c, HFONT f) {
+    SelectObject(dc, f); SetTextColor(dc, c); SetBkMode(dc, TRANSPARENT); TextOutA(dc, S(x), S(y), s, (int)strlen(s));
+}
+static void textW(HDC dc, int px, int py, const wchar_t *s, COLORREF c, HFONT f) {
+    SelectObject(dc, f); SetTextColor(dc, c); SetBkMode(dc, TRANSPARENT); TextOutW(dc, px, py, s, (int)wcslen(s));
+}
+static void vgrad(HDC dc, RECT r, COLORREF top, COLORREF bot) {
+    int h = r.bottom - r.top; if (h <= 0) return;
+    for (int y = 0; y < h; y++) hline(dc, r.left, r.right, r.top + y, mix(top, bot, (double)y / h));
+}
+
+/* ------------------------------------------------------------------ theme + effects */
+static void theme_compute(void) {
+    for (int i = 0; i < P_N; i++) g_pal[i] = mix(mix(PAL[0][i], PAL[1][i], g_tw), PAL[2][i], g_tb);
+}
+static float frand(float a, float b) { return a + (b - a) * (float)rand() / (float)RAND_MAX; }
+
+/* translucent rectangle: a 1x1 DIB stretched with a constant alpha */
+static HDC g_pxdc; static uint32_t *g_pxbits;
+static void afill(HDC dc, int x, int y, int w, int h, COLORREF c, int a) {
+    if (a <= 0 || w <= 0 || h <= 0 || !g_pxdc) return;
+    if (a > 255) a = 255;
+    GdiFlush();
+    *g_pxbits = (uint32_t)GetBValue(c) | ((uint32_t)GetGValue(c) << 8) | ((uint32_t)GetRValue(c) << 16) | 0xFF000000u;
+    BLENDFUNCTION bf = { AC_SRC_OVER, 0, (BYTE)a, 0 };
+    AlphaBlend(dc, x, y, w, h, g_pxdc, 0, 0, 1, 1, bf);
+}
+
+/* soft round blobs (chum cloud / blood cloud), premultiplied 64x64 */
+#define BLOB 64
+static HDC g_blobdc[2]; static HBITMAP g_blob[2];
+static HBITMAP make_dib(int w, int h, uint32_t **bits) {
+    BITMAPINFO bi; memset(&bi, 0, sizeof bi);
+    bi.bmiHeader.biSize = sizeof bi.bmiHeader; bi.bmiHeader.biWidth = w; bi.bmiHeader.biHeight = -h;
+    bi.bmiHeader.biPlanes = 1; bi.bmiHeader.biBitCount = 32; bi.bmiHeader.biCompression = BI_RGB;
+    void *b = NULL; HBITMAP bm = CreateDIBSection(NULL, &bi, DIB_RGB_COLORS, &b, NULL, 0);
+    *bits = (uint32_t *)b; return bm;
+}
+static void fx_init(void) {
+    HBITMAP px = make_dib(1, 1, &g_pxbits);
+    g_pxdc = CreateCompatibleDC(NULL); if (px) SelectObject(g_pxdc, px);
+    static const int COL[2][3] = { { 150, 64, 34 }, { 200, 8, 16 } };
+    for (int k = 0; k < 2; k++) {
+        uint32_t *b; g_blob[k] = make_dib(BLOB, BLOB, &b);
+        if (!g_blob[k]) continue;
+        for (int y = 0; y < BLOB; y++) for (int x = 0; x < BLOB; x++) {
+            double dx = (x - 31.5) / 31.5, dy = (y - 31.5) / 31.5, d = dx * dx + dy * dy;
+            double a = d >= 1 ? 0 : (1 - d) * (1 - d);
+            /* lumpy edge so the clouds do not look like perfect discs */
+            a *= 0.75 + 0.25 * sin(atan2(dy, dx) * 5 + k * 2) * sqrt(d);
+            if (a < 0) a = 0;
+            int A_ = (int)(a * 255);
+            b[y * BLOB + x] = (uint32_t)(COL[k][2] * A_ / 255) | ((uint32_t)(COL[k][1] * A_ / 255) << 8) |
+                              ((uint32_t)(COL[k][0] * A_ / 255) << 16) | ((uint32_t)A_ << 24);
+        }
+        g_blobdc[k] = CreateCompatibleDC(NULL); SelectObject(g_blobdc[k], g_blob[k]);
+    }
+}
+static void blob(HDC dc, int cx, int cy, int r, int k, int a) {
+    if (a <= 0 || r <= 0 || !g_blobdc[k]) return;
+    if (a > 255) a = 255;
+    BLENDFUNCTION bf = { AC_SRC_OVER, 0, (BYTE)a, AC_SRC_ALPHA };
+    AlphaBlend(dc, cx - r, cy - r, 2 * r, 2 * r, g_blobdc[k], 0, 0, BLOB, BLOB, bf);
+}
+
+/* particles live in unscaled window coordinates so the main window and the key map share one underwater world */
+enum { FX_BUBBLE = 1, FX_CHUNK, FX_CLOUD, FX_BLOOD, FX_DROP };
+typedef struct { float x, y, vx, vy, r, grow, ang, va; int life, max, kind; } fx_t;
+#define NFX 320
+static fx_t g_fx[NFX];
+static int g_fx_alive = 0;
+static float g_finx = -60, g_findir = 1;
+
+static fx_t *fx_new(int kind, float x, float y, float vx, float vy, float r, int life) {
+    for (int i = 0; i < NFX; i++) if (g_fx[i].life <= 0) {
+        fx_t *f = &g_fx[i]; memset(f, 0, sizeof *f);
+        f->kind = kind; f->x = x; f->y = y; f->vx = vx; f->vy = vy; f->r = r; f->life = f->max = life;
+        f->ang = frand(0, 6.28f); f->va = frand(-0.08f, 0.08f);
+        return f;
+    }
+    return NULL;
+}
+/* the bait: a bucket of chum thrown in when the link comes up */
+static void spawn_chum(void) {
+    float cx = frand(440, 600);
+    for (int i = 0; i < 48; i++) fx_new(FX_CHUNK, cx + frand(-150, 150), frand(SURF - 6, SURF + 30), frand(-1.4f, 1.4f), frand(0.2f, 2.6f), frand(2.2f, 6.0f), (int)frand(300, 560));
+    for (int i = 0; i < 9; i++) { fx_t *f = fx_new(FX_CLOUD, cx + frand(-130, 130), frand(SURF + 10, 120), frand(-0.3f, 0.3f), frand(0.1f, 0.5f), 8, (int)frand(170, 260)); if (f) f->grow = frand(0.35f, 0.7f); }
+    for (int i = 0; i < 26; i++) fx_new(FX_BUBBLE, cx + frand(-120, 120), frand(60, 150), frand(-0.3f, 0.3f), frand(-2.2f, -0.8f), frand(1.5f, 4.5f), 400);
+}
+static void spawn_blood(void) {
+    fx_t *f = fx_new(FX_BLOOD, frand(70, 930), frand(150, 720), frand(-0.25f, 0.25f), frand(0.05f, 0.35f), 6, (int)frand(70, 120));
+    if (f) f->grow = frand(0.6f, 1.4f);
+    for (int i = 0; i < 3 && f; i++) fx_new(FX_DROP, f->x + frand(-10, 10), f->y + frand(-10, 10), frand(-0.6f, 0.6f), frand(0.3f, 1.4f), frand(1, 2.5f), (int)frand(60, 140));
+}
+static void fx_step(void) {
+    float tw = g_tw, tb = g_tb;
+    if (tw > 0.05f && frand(0, 1) < 0.11f * tw) fx_new(FX_BUBBLE, frand(0, WIN_W), frand(720, WIN_H), frand(-0.2f, 0.2f), frand(-1.7f, -0.6f), frand(1.2f, 4.0f), 1100);
+    if (tw > 0.6f && rand() % 120 == 0) fx_new(FX_CHUNK, frand(0, WIN_W), SURF, frand(-0.5f, 0.5f), frand(0.3f, 0.9f), frand(2, 4.5f), (int)frand(400, 700));
+    if (tb > 0.15f && rand() % 100 < (int)(30 * tb)) spawn_blood();
+    g_fx_alive = 0;
+    for (int i = 0; i < NFX; i++) {
+        fx_t *f = &g_fx[i]; if (f->life <= 0) continue;
+        f->life--; g_fx_alive++;
+        switch (f->kind) {
+        case FX_BUBBLE:
+            f->x += f->vx + sinf((float)(f->life + i * 13) * 0.09f) * 0.35f; f->y += f->vy; f->vy -= 0.004f;
+            if (f->y < SURF + 2) f->life = 0;
+            break;
+        case FX_CHUNK: {
+            float term = 0.55f + f->r * 0.12f;
+            f->vy += (term - f->vy) * 0.03f; f->vx *= 0.985f;
+            f->x += f->vx + sinf((float)(f->life + i * 7) * 0.05f) * 0.3f; f->y += f->vy; f->ang += f->va;
+            if (f->y > WIN_H - 50) f->life = 0;
+            break; }
+        case FX_CLOUD: case FX_BLOOD:
+            f->r += f->grow; f->grow *= 0.985f; f->x += f->vx; f->y += f->vy;
+            break;
+        case FX_DROP:
+            f->vy += 0.01f; f->x += f->vx; f->y += f->vy; f->vx *= 0.98f;
+            break;
+        }
+    }
+    /* shark fin patrolling the surface; frantic zig-zag while feeding */
+    float sp = 1.2f + tb * 3.4f;
+    if (tb > 0.3f && rand() % 45 == 0) g_findir = -g_findir;
+    g_finx += g_findir * sp;
+    if (g_finx > WIN_W + 50) g_findir = -1;
+    if (g_finx < -50) g_findir = 1;
+}
+static void fx_draw(HDC dc, int ox, int oy) {
+    HGDIOBJ ob = SelectObject(dc, GetStockObject(NULL_BRUSH));
+    for (int i = 0; i < NFX; i++) {
+        fx_t *f = &g_fx[i]; if (f->life <= 0) continue;
+        float fade = f->life < 40 ? f->life / 40.0f : 1.0f;
+        if (f->max - f->life < 10) fade *= (f->max - f->life) / 10.0f;
+        int x = S((int)f->x) + ox, y = S((int)f->y) + oy;
+        switch (f->kind) {
+        case FX_BUBBLE: {
+            int r = S((int)(f->r + 0.5f)); if (r < 1) r = 1;
+            HPEN pn = CreatePen(PS_SOLID, 1, mix(C_PANEL, C_ICE, 0.55 * fade * (g_tw > 0.2f ? 1 : g_tw * 5)));
+            HGDIOBJ op = SelectObject(dc, pn);
+            Ellipse(dc, x - r, y - r, x + r + 1, y + r + 1);
+            SelectObject(dc, op); DeleteObject(pn);
+            afill(dc, x - r / 2, y - r / 2, 1 + r / 3, 1 + r / 3, C_HOT, (int)(150 * fade));
+            break; }
+        case FX_CHUNK: {
+            POINT pt[5];
+            for (int k = 0; k < 5; k++) {
+                float a = f->ang + k * 1.2566f, rr = f->r * (0.65f + 0.35f * (float)((i * 7 + k * 3) % 5) / 4.0f);
+                pt[k].x = x + S((int)(cosf(a) * rr)); pt[k].y = y + S((int)(sinf(a) * rr * 0.8f));
+            }
+            COLORREF c = mix(C_PANEL, (i & 1) ? RGB(150, 46, 30) : RGB(185, 92, 52), fade);
+            SetDCBrushColor(dc, c); SetDCPenColor(dc, mix(c, RGB(60, 10, 6), 0.5));
+            HGDIOBJ pb = SelectObject(dc, GetStockObject(DC_BRUSH)), pp = SelectObject(dc, GetStockObject(DC_PEN));
+            Polygon(dc, pt, 5);
+            SelectObject(dc, pb); SelectObject(dc, pp);
+            break; }
+        case FX_CLOUD: blob(dc, x, y, S((int)f->r), 0, (int)(150 * fade * f->life / (float)f->max + 15 * fade)); break;
+        case FX_BLOOD: blob(dc, x, y, S((int)f->r), 1, (int)(150 * fade * f->life / (float)f->max)); break;
+        case FX_DROP:  afill(dc, x, y, S(2), S(2), RGB(210, 20, 30), (int)(220 * fade)); break;
+        }
+    }
+    SelectObject(dc, ob);
+}
+/* god rays: swaying light shafts from the surface; y0..y1 in unscaled window units */
+static void paint_rays(HDC dc, int ox, int oy, int y0, int y1, int skip0, int skip1, int amax) {
+    if (g_tw < 0.02f) return;
+    for (int i = 0; i < 5; i++) {
+        double base = 60 + i * 210 + sin(g_anim * 0.011 + i * 1.7) * 55, w0 = 24 + (i % 3) * 16;
+        for (int y = y0 < SURF ? SURF : y0, st; y < y1; y += st) {
+            st = y < HDR_H ? 2 : 6;
+            if (y >= skip0 && y < skip1) continue;
+            double depth = (y - SURF) / 560.0; if (depth > 1) break;
+            int a = (int)(amax * g_tw * (1 - depth) * (0.65 + 0.35 * sin(g_anim * 0.03 + i * 2 + y * 0.012)));
+            double x = base + (y - SURF) * 0.30, w = w0 + (y - SURF) * 0.16;
+            afill(dc, S((int)x) + ox, S(y) + oy, S((int)w), S(st), C_ICE, a);
+        }
+    }
+}
+static int surf_y(int x) { return SURF + (int)(sin(x * 0.031 + g_anim * 0.08) * 2.0 + sin(x * 0.073 - g_anim * 0.05) * 1.2); }
+static void paint_fin(HDC dc) {
+    if (g_tw < 0.25f) return;
+    /* dorsal fin moving right: rounded leading edge, concave trailing edge */
+    static const int FIN[][2] = { { 12, 0 }, { 8, -6 }, { 3, -12 }, { -3, -18 }, { -6, -18 }, { -7, -13 }, { -9, -7 }, { -13, 0 } };
+    int bob = (int)(sin(g_anim * (0.07 + g_tb * 0.2)) * (1 + g_tb * 2));
+    POINT pt[8]; int fx = (int)g_finx, fy = surf_y(fx) + 1 + bob;
+    for (int k = 0; k < 8; k++) { pt[k].x = S(fx + (int)(FIN[k][0] * 1.7f * g_findir)); pt[k].y = S(fy + (int)(FIN[k][1] * 1.7f)); }
+    double vis = g_tw > 0.6f ? 1 : (g_tw - 0.25) / 0.35;
+    COLORREF body = mix(C_VOID, mix(RGB(70, 92, 110), RGB(110, 40, 50), g_tb), vis);
+    SetDCBrushColor(dc, body); SetDCPenColor(dc, mix(body, C_ICE, 0.45));
+    HGDIOBJ pb = SelectObject(dc, GetStockObject(DC_BRUSH)), pp = SelectObject(dc, GetStockObject(DC_PEN));
+    Polygon(dc, pt, 8);
+    SelectObject(dc, pb); SelectObject(dc, pp);
+    for (int k = 1; k <= 4; k++)       /* wake */
+        afill(dc, S(fx - (int)(g_findir * (20 + k * 10))), S(surf_y(fx - (int)(g_findir * (20 + k * 10))) - 1), S(8 - k), S(1) + 1, C_HOT, (int)(170 * vis / k));
+}
+
+/* palette cycling colour used for hot borders and the scroller */
+static COLORREF cycle(int phase) {
+    double t = (sin((g_anim + phase) * 0.09) + 1) * 0.5;
+    return t < 0.5 ? mix(C_ACCENT, C_CYAN, t * 2) : mix(C_CYAN, C_ICE, (t - 0.5) * 2);
+}
+
+/* NFO panel: double frame, faint grid, centred block-art title */
+static void panel(HDC dc, int x, int y, int w, int h, const wchar_t *title) {
+    RECT r = R(x, y, w, h);
+    fill(dc, r, C_PANEL);
+    COLORREF gl = mix(C_PANEL, C_BORDER, 0.07);
+    for (int gy = r.top + S(6); gy < r.bottom; gy += S(6)) hline(dc, r.left + 2, r.right - 2, gy, gl);
+    frame(dc, r, C_BORDER);
+    RECT in = r; InflateRect(&in, -S(3), -S(3)); frame(dc, in, C_BORDER2);
+    wchar_t t[96]; swprintf(t, 96, L"\x2593\x2592\x2591 %ls \x2591\x2592\x2593", title);
+    SelectObject(dc, g_fonttitle); SIZE sz; GetTextExtentPoint32W(dc, t, (int)wcslen(t), &sz);
+    int tx = r.left + (r.right - r.left - sz.cx) / 2;
+    RECT tb = { tx - S(8), r.top - sz.cy / 2, tx + sz.cx + S(8), r.top + sz.cy / 2 + 1 };
+    fill(dc, tb, C_VOID);
+    textW(dc, tx, tb.top, t, C_CYAN, g_fonttitle);
+}
+
+/* sunken edit frame */
+static void sunken(HDC dc, RECT r) {
+    InflateRect(&r, S(2), S(2));
+    fill(dc, r, C_DEEP);
+    hline(dc, r.left, r.right, r.top, RGB(0, 0, 0)); vline(dc, r.left, r.top, r.bottom, RGB(0, 0, 0));
+    hline(dc, r.left, r.right, r.bottom - 1, C_BORDER); vline(dc, r.right - 1, r.top, r.bottom, C_BORDER);
+}
+
+static void draw_alpha(HDC dc, HBITMAP bm, int sw, int sh, int dx, int dy, int dw, int dh, int sy, int shh, int ca) {
+    HDC m = CreateCompatibleDC(dc); HGDIOBJ o = SelectObject(m, bm);
+    BLENDFUNCTION bf = { AC_SRC_OVER, 0, (BYTE)ca, AC_SRC_ALPHA };
+    AlphaBlend(dc, dx, dy, dw, dh, m, 0, sy, sw, shh, bf);
+    (void)sh;
+    SelectObject(m, o); DeleteDC(m);
+}
+
+/* ------------------------------------------------------------------ header: copper bars / underwater, logo */
+static int g_gl_left = 0, g_gl_next = 60; static float g_gl_pow = 0.5f;
+static void glitch_tick(void) {
+    if (g_gl_left > 0) { g_gl_left--; return; }
+    if (--g_gl_next > 0) return;
+    g_gl_left = 3 + rand() % 12;
+    g_gl_pow = frand(0.3f, 1.0f) + g_tb * 0.3f;
+    g_gl_next = g_tb > 0.2f ? 12 + rand() % 50 : 40 + rand() % 140;
+}
+/* the CHUM logo: clean most of the time, then a random burst of RGB split, displaced / dropped / repeated slices,
+ * jitter and stretch. Every burst is different. */
+static void draw_logo(HDC dc, int lx, int ly, int lw, int lh) {
+    int sw = g_logo_w, sh = g_logo_h;
+    if (g_gl_left <= 0) {
+        draw_alpha(dc, g_logo, sw, sh, lx, ly, lw, lh, 0, sh, 255);
+        if (rand() % 80 == 0) {                         /* micro-tick: a single slice twitches for one frame */
+            int band = 2 + rand() % 6, sy = rand() % (sh - band), dx = rand() % 13 - 6;
+            draw_alpha(dc, g_logo_c, sw, sh, lx + S(dx), ly + MulDiv(sy, lh, sh), lw, MulDiv(band, lh, sh), sy, band, 200);
+        }
+        return;
+    }
+    float p = g_gl_pow; if (p > 1.2f) p = 1.2f;
+    int jy = (int)((rand() % 5 - 2) * p), split = S(1 + rand() % (2 + (int)(9 * p)));
+    if (g_logo_r) draw_alpha(dc, g_logo_r, sw, sh, lx - split, ly + jy, lw, lh, 0, sh, 150 + rand() % 90);
+    if (g_logo_c) draw_alpha(dc, g_logo_c, sw, sh, lx + split, ly + jy + (rand() % 3 - 1), lw, lh, 0, sh, 150 + rand() % 90);
+    for (int sy = 0; sy < sh; ) {
+        int band = 2 + rand() % 14; if (sy + band > sh) band = sh - sy;
+        int r = rand() % 100, dx = 0, stretch = 0, src = sy;
+        if (r < 34 * p) dx = (int)((rand() % 51 - 25) * p);
+        else if (r < 42 * p) { sy += band; continue; }            /* dropout */
+        else if (r < 49 * p) stretch = lw / 12;
+        if (rand() % 100 < 7 * p) src = rand() % (sh - band);     /* repeat a row band from elsewhere */
+        draw_alpha(dc, (rand() % 9 == 0 && g_logo_c) ? g_logo_c : g_logo, sw, sh, lx + S(dx) - stretch / 2, ly + jy + MulDiv(sy, lh, sh),
+                   lw + stretch, MulDiv(band, lh, sh), src, band, 255);
+        sy += band;
+    }
+    for (int k = 0, n = rand() % 3; k < n; k++)              /* hot noise lines */
+        afill(dc, lx + rand() % lw - lw / 6, ly + rand() % lh, lw / 4 + rand() % (lw / 3), S(1), C_ICE, 120 + rand() % 120);
+}
+
+static void paint_header(HDC dc, RECT cr) {
+    RECT h = { 0, 0, cr.right, S(HDR_H) };
+    double tw = g_tw, idle = 1 - tw;
+    if (tw > 0.01) vgrad(dc, h, mix(C_VOID, C_CYAN, 0.13 * tw), C_VOID); else fill(dc, h, C_VOID);
+    if (idle > 0.02) {
+        /* copper bars */
+        for (int k = 0; k < 3; k++) {
+            int cy = S(62) + (int)(sin(g_anim * 0.045 + k * 2.1) * S(40));
+            int bh = S(14);
+            for (int i = -bh; i <= bh; i++) {
+                double t = 1.0 - fabs((double)i) / bh;
+                COLORREF c = mix(C_VOID, k == 1 ? RGB(30, 90, 200) : RGB(10, 50, 140), t * t * 0.55 * idle);
+                hline(dc, 0, cr.right, cy + i, c);
+            }
+        }
+        /* parallax starfield */
+        static const COLORREF SC[3] = { RGB(40, 70, 120), RGB(90, 150, 230), RGB(210, 235, 255) };
+        for (int l = 0; l < 3; l++)
+            for (int i = 0; i < 60; i++) {
+                int x = (int)g_star[l][i][0], y = (int)g_star[l][i][1];
+                RECT st = { S(x), S(y), S(x) + (l == 2 ? 2 : 1), S(y) + (l == 2 ? 2 : 1) };
+                fill(dc, st, mix(C_VOID, SC[l], idle));
+            }
+    }
+    if (tw > 0.02) {
+        /* daylight above a wavy surface, light shafts below it */
+        COLORREF air = mix(C_VOID, C_CYAN, 0.24 * tw), line = mix(C_VOID, C_ICE, 0.75 * tw);
+        for (int x = 0; x < WIN_W; x += 4) {
+            int y = surf_y(x);
+            RECT a = { S(x), 0, S(x + 4), S(y) }; fill(dc, a, air);
+            RECT l = { S(x), S(y), S(x + 4), S(y) + 1 }; fill(dc, l, line);
+        }
+        paint_rays(dc, 0, 0, SURF, HDR_H, 0, 0, 38);
+        paint_fin(dc);
+    }
+    /* logo: clean, with random dynamic glitch bursts */
+    int lw = S(g_logo_w), lh = S(g_logo_h), lx = S(14), ly = S(6);
+    if (g_logo) draw_logo(dc, lx, ly, lw, lh);
+    textA(dc, 22, 110, "-=[ magnetic switch trainer for RY5088 boards  ::  no telemetry  ::  no installer ]=-", C_DIM, g_fontsm);
+    /* right block: link status + target */
+    int pulse = (g_anim / 6) % 2;
+    COLORREF lc = g_busy ? (pulse ? C_ICE : C_ACCENT) : g_state.ok ? (pulse ? C_CYAN : C_ACCENT) : C_DIM;
+    const char *stt = g_feed == 2 ? "SHARK FEEDING" : g_feed == 1 ? "PHANTOM FEED (DRY)" : g_busy ? "WORKING" : g_state.ok ? "CHUM IN THE WATER" : "OFFLINE";
+    char st[96]; snprintf(st, sizeof st, "LINK %s %s", g_busy ? "::" : (g_state.ok ? ">>" : "--"), stt);
+    RECT dot = R(758, 47, 8, 8); fill(dc, dot, lc);
+    textA(dc, 772, 42, st, lc, g_fontb);
+    char b[160];
+    if (g_state.ok) {
+        snprintf(b, sizeof b, "TARGET  %.40s", g_state.model); textA(dc, 600, 80, b, C_ICE, g_font);
+        snprintf(b, sizeof b, "ID %lu  FW %04X  %.3fmm/step  %s", (unsigned long)g_state.id, g_state.usb, g_state.step ? 1.0 / g_state.step : 0.0,
+                 g_state.fam == 'Y' ? "READ-ONLY (YC500)" : g_state.known ? "SUPPORTED" : "GENERIC");
+        textA(dc, 600, 96, b, C_TEXT, g_fontsm);
+    } else {
+        snprintf(b, sizeof b, "TARGET  none  //  %d boards known", ry_catalogue_count()); textA(dc, 600, 80, b, C_DIM, g_font);
+        textA(dc, 600, 96, "plug in by USB cable, then establish link", C_DIM, g_fontsm);
+    }
+    hline(dc, 0, cr.right, h.bottom - 1, C_BORDER);
+}
+
+/* ------------------------------------------------------------------ INFO line + sine scroller */
+static const char SCROLL[] =
+    "      CHUM v1.2 ... a little bait for the shark tank ... magnetic switch trainer for RY5088 keyboards ... "
+    "rapid trigger  *  actuation  *  release  *  dead zones  *  8 kHz polling  *  lighting  *  backups ... "
+    "no telemetry, no installer, no updater, no autostart, no firmware flashing ... "
+    "everything is read first, backed up, then written and verified ... "
+    "526 boards in the catalogue ... link up and the chum hits the water, write and the shark feeds ... greetz to every keygen musician who ever maxed out a sound card ... "
+    "coded for rams95 ... stay hydrated, sharks ...      ";
+
+static void paint_bottom(HDC dc, RECT cr) {
+    RECT ib = { 0, S(758), cr.right, S(778) };
+    fill(dc, ib, C_VOID);
+    hline(dc, 0, cr.right, ib.top, C_BORDER2);
+    textA(dc, 16, 761, "INFO\xBB", C_CYAN, g_fontb);
+    textA(dc, 60, 761, g_info[0] ? g_info : help_for(0), C_ICE, g_fontsm);
+    RECT sc = { 0, S(778), cr.right, cr.bottom };
+    vgrad(dc, sc, mix(C_VOID, C_ACCENT, 0.03), mix(C_VOID, C_ACCENT, 0.13));
+    SelectObject(dc, g_fontscroll); SetBkMode(dc, TRANSPARENT);
+    SIZE cw; GetTextExtentPoint32A(dc, "W", 1, &cw);
+    int len = (int)strlen(SCROLL), total = len * cw.cx;
+    int off = (g_anim * S(3)) % total;
+    for (int i = 0; i < len; i++) {
+        int x = i * cw.cx - off;
+        if (x < -cw.cx) x += total;
+        if (x > cr.right) continue;
+        int y = S(780) + (int)(sin(x * 0.02 + g_anim * 0.14) * S(4));
+        SetTextColor(dc, cycle(x / 6));
+        TextOutA(dc, x, y, &SCROLL[i], 1);
+    }
+}
+
+/* ------------------------------------------------------------------ key map helpers */
+static int pos_hid(const uint8_t *m) { /* returns HID usage, 0xF0 for Fn, 0 for empty/other */
+    if (m[0] == 0 && m[1] == 0 && m[3] == 0) return m[2];
+    if (m[0] == 10 && m[1] == 1) return 0xF0;
+    return 0;
+}
+static const char *hid_label(int hid, char *buf, size_t n) {
+    if (hid == 0xF0) { snprintf(buf, n, "Fn"); return buf; }
+    const char *s = hid_usage_name(hid);
+    if (s) snprintf(buf, n, "%s", s); else snprintf(buf, n, "0x%02X", hid);
+    return buf;
+}
+static void map_hotpos(void) {
+    for (int i = 0; i < KBART_NHOT; i++) {
+        g_hotpos[i] = -1;
+        if (!g_state.base_ok) continue;
+        for (int p = 0; p < RY_POS; p++) if (pos_hid(g_state.base + p * 4) == KBART_HOT[i].hid) { g_hotpos[i] = p; break; }
+    }
+}
+/* grid mode geometry: matrix is column-major, 6 rows per column */
+static RECT grid_cell(int pos) {
+    int col = pos / 6, row = pos % 6;
+    int cw = 880 / 22, ch = 314 / 6;
+    RECT r = { S(col * cw + 2), S(row * ch + 3), S(col * cw + cw - 2), S(row * ch + ch - 3) };
+    return r;
+}
+static RECT hot_rect(int i) {
+    RECT r = { S(KBART_HOT[i].x), S(KBART_HOT[i].y), S(KBART_HOT[i].x + KBART_HOT[i].w), S(KBART_HOT[i].y + KBART_HOT[i].h) };
+    return r;
+}
+static RECT gen_rect(int pos) {
+    krect k = g_genr[pos]; RECT r = { S(k.x), S(k.y), S(k.x + k.w), S(k.y + k.h) }; return r;
+}
+static int key_pos(int k) { return art_mode() ? g_hotpos[k] : k; }
+static int key_count(void) { return art_mode() ? KBART_NHOT : RY_POS; }
+static int key_exists(int k) { return art_mode() ? 1 : (g_state.base_ok && pos_hid(g_state.base + k * 4)); }
+static int *key_sel(int k) { return art_mode() ? &g_selhot[k] : &g_selpos[k]; }
+static int key_hid(int k) { return art_mode() ? KBART_HOT[k].hid : pos_hid(g_state.base + k * 4); }
+static RECT key_rect(int k) { return art_mode() ? hot_rect(k) : gen_mode() ? gen_rect(k) : grid_cell(k); }
+
+static int count_selected(void) { int n = 0; for (int k = 0; k < key_count(); k++) if (key_exists(k) && *key_sel(k)) n++; return n; }
+
+static void describe_key(int k, char *out, size_t n) {
+    char nm[24]; hid_label(key_hid(k), nm, sizeof nm);
+    int p = key_pos(k);
+    if (!g_state.ok || p < 0 || !g_state.have_mag) { snprintf(out, n, "KEY %s  -  link the keyboard to see its switch settings.", nm); return; }
+    const ry_mag *m = &g_state.mag; double st = g_state.step ? g_state.step : 100;
+    snprintf(out, n, "KEY %s  pos %d  ::  ACT %.2fmm  REL %.2fmm  ::  RT %s %.2f/%.2f  ::  DZ %.2f  ::  %s",
+             nm, p, m->act[p] / st, m->rel[p] / st, (m->mode[p] & 0x80) ? "ON" : "off", m->rtp[p] / st, m->rtr[p] / st, m->dz[p] / st,
+             *key_sel(k) ? "SELECTED" : "click to select");
+}
+
+static void build_keyspec(char *out, size_t n) {
+    out[0] = 0;
+    if (!count_selected()) return;           /* empty = all keys */
+    size_t o = 0;
+    for (int k = 0; k < key_count(); k++) {
+        if (!key_exists(k) || !*key_sel(k)) continue;
+        int p = key_pos(k);
+        char item[16];
+        if (p >= 0) snprintf(item, sizeof item, "pos:%d", p);
+        else if (key_hid(k) == 0xF0) snprintf(item, sizeof item, "Fn");
+        else snprintf(item, sizeof item, "0x%02X", key_hid(k));
+        o += (size_t)snprintf(out + o, n - o, "%s%s", o ? "," : "", item);
+        if (o >= n - 16) break;
+    }
+}
+
+
+/* ------------------------------------------------------------------ generated key art for every other board
+ * Seeded by the part number (model ID): the marble pattern, hue and glitch bands are unique per model, the key
+ * layout comes from the board's own key matrix (row = pos % 6, ordered by matrix column). */
+static uint32_t hash32(uint32_t x) { x ^= x >> 16; x *= 0x7feb352du; x ^= x >> 15; x *= 0x846ca68bu; x ^= x >> 16; return x; }
+static float lattice(int x, int y, uint32_t seed) { return (hash32((uint32_t)x * 73856093u ^ (uint32_t)y * 19349663u ^ seed) & 0xFFFF) / 65535.0f; }
+static float vnoise(float x, float y, uint32_t seed) {
+    int xi = (int)floorf(x), yi = (int)floorf(y); float fx = x - xi, fy = y - yi;
+    fx = fx * fx * (3 - 2 * fx); fy = fy * fy * (3 - 2 * fy);
+    float a = lattice(xi, yi, seed), b = lattice(xi + 1, yi, seed), c = lattice(xi, yi + 1, seed), d = lattice(xi + 1, yi + 1, seed);
+    return a + (b - a) * fx + (c - a) * fy + (a - b - c + d) * fx * fy;
+}
+static float fbm(float x, float y, uint32_t seed) {
+    float v = 0, amp = 0.5f;
+    for (int o = 0; o < 4; o++) { v += vnoise(x, y, seed + (uint32_t)o * 977u) * amp; x *= 2.03f; y *= 2.03f; amp *= 0.5f; }
+    return v;
+}
+static COLORREF hsv(float h, float sat, float v) {
+    h = fmodf(h, 360.0f); if (h < 0) h += 360;
+    float c = v * sat, x = c * (1 - fabsf(fmodf(h / 60.0f, 2) - 1)), m = v - c, r = 0, g = 0, b = 0;
+    if (h < 60) { r = c; g = x; } else if (h < 120) { r = x; g = c; } else if (h < 180) { g = c; b = x; }
+    else if (h < 240) { g = x; b = c; } else if (h < 300) { r = x; b = c; } else { r = c; b = x; }
+    return RGB((int)((r + m) * 255), (int)((g + m) * 255), (int)((b + m) * 255));
+}
+static float key_units(int hid) {
+    switch (hid) {
+    case 0x2C: return 6.25f;                         /* space */
+    case 0xE1: case 0x28: return 2.25f;              /* left shift, enter */
+    case 0x2A: case 0x62: return 2.0f;               /* backspace, keypad 0 */
+    case 0x39: case 0xE5: return 1.75f;              /* caps, right shift */
+    case 0x2B: case 0x31: return 1.5f;               /* tab, backslash */
+    case 0xE0: case 0xE2: case 0xE3: case 0xE4: case 0xE6: case 0xE7: case 0xF0: case 0x65: return 1.25f;
+    }
+    return 1.0f;
+}
+static const char *cap_legend(int hid, char *b, size_t n) {
+    static const struct { int h; const char *s; } SH[] = {
+        { 0x2D, "-" }, { 0x2E, "=" }, { 0x2F, "[" }, { 0x30, "]" }, { 0x31, "\\" }, { 0x33, ";" }, { 0x34, "'" }, { 0x35, "`" },
+        { 0x36, "," }, { 0x37, "." }, { 0x38, "/" }, { 0x2A, "Bksp" }, { 0x39, "Caps" }, { 0x2C, "" }, { 0x46, "PrtSc" },
+        { 0x47, "ScrLk" }, { 0x4B, "PgUp" }, { 0x4E, "PgDn" }, { 0x49, "Ins" }, { 0x4C, "Del" }, { 0x4F, ">" }, { 0x50, "<" },
+        { 0x51, "v" }, { 0x52, "^" }, { 0x53, "Num" }, { 0x58, "Ent" }, { 0xE3, "Win" }, { 0xE7, "Win" }, { 0x65, "Menu" } };
+    for (size_t i = 0; i < sizeof SH / sizeof SH[0]; i++) if (SH[i].h == hid) { snprintf(b, n, "%s", SH[i].s); return b; }
+    hid_label(hid, b, n);
+    if (!strncmp(b, "KP", 2) && b[2]) memmove(b, b + 2, strlen(b + 2) + 1);
+    return b;
+}
+static void gen_build(void) {
+    static uint32_t last_sig;
+    if (!g_state.ok || !g_state.base_ok || art_mode()) { g_gen_ok = 0; return; }
+    uint32_t sig = hash32(g_state.id);
+    for (int i = 0; i < RY_POS * 4; i++) sig = hash32(sig ^ g_state.base[i]);
+    if (g_gen_ok && g_genart && sig == last_sig) return;
+    last_sig = sig; g_gen_ok = 0;
+    const int W = KBART_W, H = KBART_H;
+    uint32_t seed = hash32(g_state.id * 2654435761u + 0x9E3779B9u);
+    /* ---- layout from the matrix */
+    int rows[6][RY_POS / 6 + 2], nr[6] = { 0 }, used = 0;
+    for (int p = 0; p < RY_POS; p++) if (pos_hid(g_state.base + p * 4)) rows[p % 6][nr[p % 6]++] = p;
+    float rowu[6] = { 0 }, maxu = 0;
+    for (int r = 0; r < 6; r++) {
+        for (int i = 0; i < nr[r]; i++) {
+            rowu[r] += key_units(pos_hid(g_state.base + rows[r][i] * 4));
+            if (i && rows[r][i] / 6 - rows[r][i - 1] / 6 > 1) rowu[r] += 0.35f;
+        }
+        if (nr[r]) used++;
+        if (rowu[r] > maxu) maxu = rowu[r];
+    }
+    if (!used || maxu <= 0) return;
+    float u = (W - 48) / maxu, uy = (H - 54) / (float)used;
+    if (u > uy) u = uy;
+    if (u > 56) u = 56;
+    int top = (H - 18 - (int)(u * used)) / 2 + 4, left = (W - (int)(u * maxu)) / 2;
+    memset(g_genr, 0, sizeof g_genr);
+    /* ---- marble */
+    uint32_t *px; HBITMAP bm = make_dib(W, H, &px);
+    if (!bm) return;
+    float hue = fmodf((float)g_state.id * 137.508f + (float)(seed % 40), 360.0f), fq = 0.006f + (seed >> 9 & 7) * 0.0012f, ang = (float)((seed >> 13) % 628) / 100.0f;
+    float ca = cosf(ang), sa = sinf(ang), turb = 4.0f + (seed >> 17 & 7);
+    COLORREF c0 = hsv(hue, 0.70f, 0.09f), c1 = hsv(hue + 18, 0.65f, 0.30f), c2 = hsv(hue + 40, 0.45f, 0.95f);
+    for (int y = 0; y < H; y++) for (int x = 0; x < W; x++) {
+        float n = fbm(x * 0.012f, y * 0.012f, seed);
+        float v = sinf((x * ca + y * sa) * fq * 6.283f + turb * n);
+        float vein = powf(1 - fabsf(v), 9.0f), t = n * 0.9f;
+        COLORREF c = mix(mix(c0, c1, t), c2, vein * 0.55f);
+        px[y * W + x] = (uint32_t)GetBValue(c) | ((uint32_t)GetGValue(c) << 8) | ((uint32_t)GetRValue(c) << 16);
+    }
+    /* ---- keycaps */
+    HDC dc = CreateCompatibleDC(NULL); HGDIOBJ ob = SelectObject(dc, bm);
+    HFONT f = CreateFontA(-11, 0, 0, 0, FW_BOLD, 0, 0, 0, DEFAULT_CHARSET, OUT_TT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY, FIXED_PITCH | FF_MODERN, "Consolas");
+    HFONT fs = CreateFontA(-10, 0, 0, 0, FW_NORMAL, 0, 0, 0, DEFAULT_CHARSET, OUT_TT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY, FIXED_PITCH | FF_MODERN, "Consolas");
+    COLORREF face = mix(c0, RGB(0, 0, 0), 0.55), edge = mix(c2, c1, 0.25), hi = mix(c2, RGB(255, 255, 255), 0.4);
+    int ry = top;
+    for (int r = 0; r < 6; r++) {
+        if (!nr[r]) continue;
+        float x = (float)left;
+        for (int i = 0; i < nr[r]; i++) {
+            int pos = rows[r][i], hid = pos_hid(g_state.base + pos * 4);
+            if (i && pos / 6 - rows[r][i - 1] / 6 > 1) x += u * 0.35f;
+            float w = u * key_units(hid);
+            krect k = { (short)(x + 2), (short)(ry + 2), (short)(w - 4), (short)(u - 4) };
+            g_genr[pos] = k;
+            RECT kr = { k.x, k.y, k.x + k.w, k.y + k.h };
+            fill(dc, kr, face);
+            frame(dc, kr, edge);
+            hline(dc, kr.left + 2, kr.right - 2, kr.top + 2, mix(face, hi, 0.35));
+            char b[16]; cap_legend(hid, b, sizeof b);
+            SelectObject(dc, strlen(b) > 3 ? fs : f); SetTextColor(dc, hi); SetBkMode(dc, TRANSPARENT);
+            RECT tr = kr; InflateRect(&tr, -3, -3);
+            DrawTextA(dc, b, -1, &tr, DT_LEFT | DT_TOP | DT_SINGLELINE | DT_END_ELLIPSIS | DT_NOPREFIX);
+            x += w;
+        }
+        ry += (int)u;
+    }
+    /* ---- part number watermark + a barcode made from the ID bits */
+    char wm[160]; snprintf(wm, sizeof wm, "P/N %lu :: %.60s :: generated from the part number", (unsigned long)g_state.id, g_state.model);
+    SelectObject(dc, fs); SetTextColor(dc, mix(c1, c2, 0.55));
+    RECT wr = { 12, H - 16, W - 12, H - 3 }; DrawTextA(dc, wm, -1, &wr, DT_RIGHT | DT_SINGLELINE | DT_NOPREFIX | DT_END_ELLIPSIS);
+    for (int bit = 0, bx = 12; bit < 40; bit++) {
+        int on = (hash32(g_state.id + (uint32_t)bit * 31u) >> 7) & 1, bw = on ? 3 : 1;
+        RECT br = { bx, H - 15, bx + bw, H - 4 }; fill(dc, br, mix(c1, c2, 0.4)); bx += bw + 2;
+    }
+    GdiFlush();
+    SelectObject(dc, ob); DeleteObject(f); DeleteObject(fs); DeleteDC(dc);
+    /* ---- light corruption, seeded: a few thin shifted bands and scanlines (keeps the legends legible) */
+    uint32_t rs = seed;
+    for (int b = 0; b < 3; b++) {
+        rs = hash32(rs + 1); int y0 = (int)(rs % (H - 8)), bh = 1 + (int)(rs >> 12) % 3, dx = (int)((rs >> 20) % 7) - 3;
+        for (int y = y0; y < y0 + bh && y < H; y++) {
+            uint32_t row[KBART_W]; memcpy(row, px + y * W, sizeof row);
+            for (int x = 0; x < W; x++) { int sx = x - dx; if (sx < 0) sx = 0; if (sx >= W) sx = W - 1; px[y * W + x] = row[sx]; }
+        }
+    }
+    for (int y = 1; y < H; y += 2) for (int x = 0; x < W; x++) {
+        uint32_t c = px[y * W + x];
+        px[y * W + x] = ((c & 0xFF) * 15 / 16) | ((((c >> 8) & 0xFF) * 15 / 16) << 8) | ((((c >> 16) & 0xFF) * 15 / 16) << 16);
+    }
+    if (g_genart) DeleteObject(g_genart);
+    g_genart = bm; g_gen_ok = 1; g_gen_id = g_state.id; g_mapbg_kind = -1;
+}
+
+/* the art scaled to the current DPI once, so per-frame repaints are a plain BitBlt */
+static int map_kind(void) { return art_mode() ? 0 : gen_mode() ? 1 : 2; }
+static void map_bg_refresh(HDC ref) {
+    int k = map_kind();
+    if (k == g_mapbg_kind && g_mapbg) return;
+    if (g_mapbg) { DeleteObject(g_mapbg); g_mapbg = NULL; }
+    g_mapbg_kind = k;
+    HBITMAP src = k == 0 ? g_art : k == 1 ? g_genart : NULL;
+    if (!src) return;
+    g_mapbg = CreateCompatibleBitmap(ref, S(KBART_W), S(KBART_H));
+    HDC d = CreateCompatibleDC(ref), m = CreateCompatibleDC(ref);
+    HGDIOBJ od = SelectObject(d, g_mapbg), om = SelectObject(m, src);
+    SetStretchBltMode(d, HALFTONE); SetBrushOrgEx(d, 0, 0, NULL);
+    StretchBlt(d, 0, 0, S(KBART_W), S(KBART_H), m, 0, 0, KBART_W, KBART_H, SRCCOPY);
+    SelectObject(d, od); SelectObject(m, om); DeleteDC(d); DeleteDC(m);
+}
+
+/* ------------------------------------------------------------------ key map control */
+static void paint_map(HDC dc, RECT r) {
+    fill(dc, r, C_VOID);
+    map_bg_refresh(dc);
+    if (g_mapbg) {
+        HDC m = CreateCompatibleDC(dc); HGDIOBJ o = SelectObject(m, g_mapbg);
+        BitBlt(dc, 0, 0, S(KBART_W), S(KBART_H), m, 0, 0, SRCCOPY);
+        SelectObject(m, o); DeleteDC(m);
+    } else {
+        for (int y = 0; y < r.bottom; y += S(4)) hline(dc, 0, r.right, y, mix(C_VOID, C_BORDER, 0.1));
+    }
+    /* theme tint + the shared underwater world (rays, bubbles, chum, blood) */
+    int ox = -S(MAP_X), oy = -S(MAP_Y);
+    afill(dc, 0, 0, r.right, r.bottom, RGB(20, 200, 170), (int)(g_tw * (map_kind() == 0 ? 52 : 14) * (1 - g_tb)));
+    afill(dc, 0, 0, r.right, r.bottom, RGB(210, 0, 18), (int)(g_tb * (78 + 22 * sin(g_anim * 0.25))));
+    paint_rays(dc, ox, oy, MAP_Y, MAP_Y + KBART_H, 0, 0, 24);
+    fx_draw(dc, ox, oy);
+    double st = g_state.step ? g_state.step : 100;
+    for (int k = 0; k < key_count(); k++) {
+        if (!key_exists(k)) continue;
+        RECT kr = key_rect(k);
+        int p = key_pos(k), sel = *key_sel(k), hov = k == g_hovkey;
+        if (map_kind() == 2) {                   /* grid mode: draw the key cell */
+            fill(dc, kr, sel ? mix(C_VOID, C_ACCENT, 0.3) : mix(C_VOID, C_ACCENT, 0.1)); frame(dc, kr, C_BORDER);
+            char nm[24]; hid_label(key_hid(k), nm, sizeof nm);
+            SelectObject(dc, g_fontsm); SetTextColor(dc, C_TEXT); SetBkMode(dc, TRANSPARENT);
+            RECT tr = kr; InflateRect(&tr, -S(2), -S(2)); DrawTextA(dc, nm, -1, &tr, DT_LEFT | DT_TOP | DT_SINGLELINE | DT_END_ELLIPSIS);
+        }
+        if (g_state.ok && g_state.have_mag && p >= 0) {
+            /* actuation bar along the bottom of the key: longer = deeper */
+            double act = g_state.mag.act[p] / st; if (act > 4) act = 4;
+            int bw = (int)((kr.right - kr.left - S(6)) * act / 4.0);
+            RECT bar = { kr.left + S(3), kr.bottom - S(5), kr.left + S(3) + bw, kr.bottom - S(3) };
+            fill(dc, bar, mix(C_ICE, C_ACCENT, act / 4.0));
+            if (g_state.mag.mode[p] & 0x80) {     /* rapid trigger tag */
+                RECT tg = { kr.right - S(17), kr.top + S(2), kr.right - S(2), kr.top + S(11) };
+                fill(dc, tg, C_CYAN);
+                SelectObject(dc, g_fontsm); SetTextColor(dc, C_VOID); SetBkMode(dc, TRANSPARENT);
+                DrawTextA(dc, "RT", -1, &tg, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+            }
+        }
+        if (sel) { frame(dc, kr, cycle(k * 7)); RECT g = kr; InflateRect(&g, -1, -1); frame(dc, g, C_CYAN); InflateRect(&g, 3, 3); frame(dc, g, mix(C_VOID, C_ACCENT, 0.6)); }
+        if (hov) { RECT g = kr; InflateRect(&g, 2, 2); frame(dc, g, C_HOT); }
+    }
+    if (map_kind() == 2 && !g_state.base_ok) {
+        SelectObject(dc, g_font); SetTextColor(dc, C_DIM); SetBkMode(dc, TRANSPARENT);
+        DrawTextA(dc, "key layout could not be read from this board", -1, &r, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+    }
+}
+
+static int map_hit(int x, int y) {
+    for (int k = 0; k < key_count(); k++) {
+        if (!key_exists(k)) continue;
+        RECT kr = key_rect(k); POINT pt = { x, y };
+        if (PtInRect(&kr, pt)) return k;
+    }
+    return -1;
+}
+
+static LRESULT CALLBACK map_proc(HWND h, UINT m, WPARAM w, LPARAM l) {
+    switch (m) {
+    case WM_PAINT: {
+        PAINTSTRUCT ps; HDC dc = BeginPaint(h, &ps); RECT r; GetClientRect(h, &r);
+        HDC mem = CreateCompatibleDC(dc); HBITMAP bm = CreateCompatibleBitmap(dc, r.right, r.bottom); HGDIOBJ ob = SelectObject(mem, bm);
+        paint_map(mem, r);
+        BitBlt(dc, 0, 0, r.right, r.bottom, mem, 0, 0, SRCCOPY);
+        SelectObject(mem, ob); DeleteObject(bm); DeleteDC(mem); EndPaint(h, &ps); return 0; }
+    case WM_ERASEBKGND: return 1;
+    case WM_MOUSEMOVE: {
+        int k = map_hit(GET_X_LPARAM(l), GET_Y_LPARAM(l));
+        if (k != g_hovkey) {
+            g_hovkey = k; InvalidateRect(h, NULL, FALSE);
+            if (k >= 0) describe_key(k, g_info, sizeof g_info); else snprintf(g_info, sizeof g_info, "%s", help_for(ID_MAP));
+            PostMessageA(g_main, WM_APP_HOVER, 0, 0);
+            TRACKMOUSEEVENT t = { sizeof t, TME_LEAVE, h, 0 }; TrackMouseEvent(&t);
+        }
+        return 0; }
+    case WM_MOUSELEAVE: g_hovkey = -1; InvalidateRect(h, NULL, FALSE); return 0;
+    case WM_LBUTTONDOWN: case WM_RBUTTONDOWN: {
+        int k = map_hit(GET_X_LPARAM(l), GET_Y_LPARAM(l));
+        if (k < 0) return 0;
+        if (m == WM_RBUTTONDOWN) { for (int i = 0; i < key_count(); i++) *key_sel(i) = 0; *key_sel(k) = 1; }
+        else *key_sel(k) = !*key_sel(k);
+        describe_key(k, g_info, sizeof g_info);
+        InvalidateRect(h, NULL, FALSE); PostMessageA(g_main, WM_APP_HOVER, 1, 0);
+        return 0; }
+    }
+    return DefWindowProcA(h, m, w, l);
+}
+
+/* ------------------------------------------------------------------ buttons (owner-drawn, keygen bevel) */
+static int is_cycler(int id) { return id == ID_RATE || id == ID_LMODE; }
+
+static void button_text(int id, char *b, size_t n) {
+    switch (id) {
+    case ID_CONNECT:  snprintf(b, n, g_state.ok ? "CUT THE LINE" : "ESTABLISH LINK"); break;
+    case ID_INJECT:   snprintf(b, n, "INJECT"); break;
+    case ID_READ:     snprintf(b, n, "READ BACK"); break;
+    case ID_TRANSMIT: snprintf(b, n, "TRANSMIT"); break;
+    case ID_SNIFF:    snprintf(b, n, "SNIFF 15s"); break;
+    case ID_KILL:     snprintf(b, n, "KILL STREAM"); break;
+    case ID_BACKUP:   snprintf(b, n, "BACKUP"); break;
+    case ID_RESTORE:  snprintf(b, n, "RESTORE"); break;
+    case ID_SEL_ALL:  snprintf(b, n, "ALL"); break;
+    case ID_SEL_WASD: snprintf(b, n, "WASD"); break;
+    case ID_SEL_NONE: snprintf(b, n, "NONE"); break;
+    case ID_SEL_INV:  snprintf(b, n, "INVERT"); break;
+    case ID_RT:       snprintf(b, n, g_rt ? "[#] ARMED" : "[ ] OFF"); break;
+    case ID_SPECTRUM: snprintf(b, n, g_rainbow ? "[#] RAINBOW" : "[ ] MONO"); break;
+    case ID_DRY:      snprintf(b, n, g_dry ? "[#] DRY RUN" : "[ ] DRY RUN"); break;
+    case ID_RATE:     snprintf(b, n, "< %d HZ >", RATES[g_ratesel]); break;
+    case ID_LMODE:    snprintf(b, n, "< %s >", ry_light_name(LMODES[g_lmodesel])); break;
+    case ID_COLOR:    snprintf(b, n, "#%02X%02X%02X", GetRValue(g_color), GetGValue(g_color), GetBValue(g_color)); break;
+    case ID_HELP:     snprintf(b, n, "?"); break;
+    case ID_MUSIC:    b[0] = 0; break;   /* drawn as a wide glyph below */
+    case ID_MIN:      snprintf(b, n, "_"); break;
+    case ID_CLOSE:    snprintf(b, n, "X"); break;
+    default: b[0] = 0;
+    }
+}
+
+static void draw_button(DRAWITEMSTRUCT *d) {
+    HDC dc = d->hDC; RECT r = d->rcItem; int id = (int)d->CtlID;
+    int dis = (d->itemState & ODS_DISABLED) != 0, down = (d->itemState & ODS_SELECTED) != 0, hot = d->hwndItem == g_hover && !dis;
+    int on = (id == ID_RT && g_rt) || (id == ID_SPECTRUM && g_rainbow) || (id == ID_DRY && g_dry) || (id == ID_MUSIC && g_music);
+    if (id == ID_COLOR) {
+        fill(dc, r, C_DEEP);
+        RECT sw = r; sw.right = sw.left + (r.bottom - r.top); InflateRect(&sw, -S(3), -S(3));
+        fill(dc, sw, g_rainbow ? C_DIM : g_color);
+        frame(dc, r, hot ? cycle(0) : C_BORDER);
+        char b[16]; button_text(id, b, sizeof b);
+        RECT tr = r; tr.left = sw.right + S(6);
+        SelectObject(dc, g_font); SetBkMode(dc, TRANSPARENT); SetTextColor(dc, g_rainbow || dis ? C_DIM : C_TEXT);
+        DrawTextA(dc, b, -1, &tr, DT_SINGLELINE | DT_VCENTER | DT_LEFT);
+        return;
+    }
+    COLORREF t1 = mix(C_VOID, C_ACCENT, 0.24), t2 = mix(C_VOID, C_ACCENT, 0.07);
+    if (on) { t1 = mix(C_VOID, C_ACCENT, 0.52); t2 = mix(C_VOID, C_ACCENT, 0.18); }
+    if (hot) { t1 = mix(C_VOID, C_ACCENT, 0.74); t2 = mix(C_VOID, C_ACCENT, 0.24); }
+    if (down) { COLORREF x = t1; t1 = t2; t2 = x; }
+    if (dis) { t1 = mix(C_VOID, C_ACCENT, 0.08); t2 = mix(C_VOID, C_ACCENT, 0.02); }
+    if (id == ID_CLOSE && hot) { t1 = RGB(120, 30, 70); t2 = RGB(40, 8, 24); }
+    vgrad(dc, r, t1, t2);
+    COLORREF bev = mix(C_ACCENT, C_HOT, 0.45);
+    COLORREF hi = dis ? C_GRID : down ? RGB(0, 0, 0) : bev, lo = down ? bev : RGB(0, 0, 0);
+    hline(dc, r.left, r.right, r.top, hi); vline(dc, r.left, r.top, r.bottom, hi);
+    hline(dc, r.left, r.right, r.bottom - 1, lo); vline(dc, r.right - 1, r.top, r.bottom, lo);
+    if (hot || on) { RECT g = r; InflateRect(&g, -2, -2); frame(dc, g, hot ? cycle(id * 5) : C_BORDER); }
+    char b[64]; button_text(id, b, sizeof b);
+    SelectObject(dc, g_fontb); SetBkMode(dc, TRANSPARENT);
+    SetTextColor(dc, dis ? C_DIM : (hot || on) ? C_HOT : C_ICE);
+    RECT tr = r; if (down) OffsetRect(&tr, 1, 1);
+    if (id == ID_MUSIC) DrawTextW(dc, g_music ? L"\x266B ON" : L"\x266B", -1, &tr, DT_SINGLELINE | DT_VCENTER | DT_CENTER);
+    else DrawTextA(dc, b, -1, &tr, DT_SINGLELINE | DT_VCENTER | DT_CENTER);
+}
+
+/* hover tracking for every child control -> INFO line */
+static LRESULT CALLBACK hover_proc(HWND h, UINT m, WPARAM w, LPARAM l) {
+    WNDPROC old = (WNDPROC)GetPropA(h, "chum_old");
+    if (m == WM_MOUSEMOVE && g_hover != h) {
+        HWND prev = g_hover; g_hover = h;
+        if (prev) InvalidateRect(prev, NULL, FALSE);
+        InvalidateRect(h, NULL, FALSE);
+        snprintf(g_info, sizeof g_info, "%s", help_for(GetDlgCtrlID(h)));
+        PostMessageA(g_main, WM_APP_HOVER, 0, 0);
+        TRACKMOUSEEVENT t = { sizeof t, TME_LEAVE, h, 0 }; TrackMouseEvent(&t);
+    } else if (m == WM_MOUSELEAVE && g_hover == h) { g_hover = NULL; InvalidateRect(h, NULL, FALSE); }
+    else if (m == WM_RBUTTONUP && is_cycler(GetDlgCtrlID(h))) {
+        SendMessageA(GetParent(h), WM_COMMAND, MAKEWPARAM(GetDlgCtrlID(h), 0xBACC), (LPARAM)h); return 0;
+    } else if (m == WM_LBUTTONDBLCLK && GetDlgCtrlID(h) != ID_LOG) m = WM_LBUTTONDOWN;
+    return CallWindowProcA(old, h, m, w, l);
+}
+static void hook(HWND c) { SetPropA(c, "chum_old", (HANDLE)SetWindowLongPtrA(c, GWLP_WNDPROC, (LONG_PTR)hover_proc)); }
+
+/* ------------------------------------------------------------------ segment bar (0-4) */
+static LRESULT CALLBACK seg_proc(HWND h, UINT m, WPARAM w, LPARAM l) {
+    switch (m) {
+    case WM_PAINT: {
+        PAINTSTRUCT ps; HDC dc = BeginPaint(h, &ps); RECT r; GetClientRect(h, &r);
+        int v = (int)GetWindowLongPtrA(h, GWLP_USERDATA), en = IsWindowEnabled(h);
+        fill(dc, r, C_PANEL);
+        int gap = S(3), segw = (r.right - gap * 4) / 5;
+        for (int i = 0; i < 5; i++) {
+            RECT s = { i * (segw + gap), 0, i * (segw + gap) + segw, r.bottom };
+            if (!en) fill(dc, s, C_GRID);
+            else if (i <= v) vgrad(dc, s, i == v ? C_ICE : C_CYAN, C_ACCENT);
+            else fill(dc, s, C_DEEP);
+            frame(dc, s, en ? C_BORDER : C_GRID);
+        }
+        EndPaint(h, &ps); return 0; }
+    case WM_LBUTTONDOWN: case WM_MOUSEMOVE:
+        if (m == WM_MOUSEMOVE) {
+            snprintf(g_info, sizeof g_info, "%s", help_for(GetDlgCtrlID(h))); PostMessageA(g_main, WM_APP_HOVER, 0, 0);
+            if (!(w & MK_LBUTTON)) break;
+        }
+        { RECT r; GetClientRect(h, &r); int v = GET_X_LPARAM(l) * 5 / (r.right ? r.right : 1);
+          if (v < 0) { v = 0; } if (v > 4) { v = 4; } SetWindowLongPtrA(h, GWLP_USERDATA, v); InvalidateRect(h, NULL, FALSE); }
+        return 0;
+    case WM_ERASEBKGND: return 1;
+    }
+    return DefWindowProcA(h, m, w, l);
+}
+
+/* ------------------------------------------------------------------ control creation / state */
+static HWND mkbtn(HWND p, int id, int x, int y, int w, int h) {
+    HWND b = CreateWindowA("BUTTON", "", WS_CHILD | WS_VISIBLE | BS_OWNERDRAW, S(x), S(y), S(w), S(h), p, (HMENU)(INT_PTR)id, g_inst, NULL);
+    hook(b); return b;
+}
+static RECT g_editr[4];
+static HWND mkedit(HWND p, int id, int idx, int x, int y, int w, int h) {
+    g_editr[idx] = R(x, y, w, h);
+    HWND e = CreateWindowA("EDIT", "", WS_CHILD | WS_VISIBLE | ES_AUTOHSCROLL | ES_CENTER,
+                           S(x), S(y) + S(3), S(w), S(h) - S(5), p, (HMENU)(INT_PTR)id, g_inst, NULL);
+    SendMessageA(e, WM_SETFONT, (WPARAM)g_fontb, TRUE);
+    hook(e); return e;
+}
+static HWND mkseg(HWND p, int id, int x, int y, int w, int h, int v) {
+    HWND s = CreateWindowA("ChumSeg", "", WS_CHILD | WS_VISIBLE, S(x), S(y), S(w), S(h), p, (HMENU)(INT_PTR)id, g_inst, NULL);
+    SetWindowLongPtrA(s, GWLP_USERDATA, v); return s;
+}
+
+static const int ALL_IDS[] = { ID_CONNECT, ID_ACT, ID_REL, ID_RT, ID_RTP, ID_RTR, ID_RATE, ID_INJECT, ID_READ,
+    ID_LMODE, ID_BRIGHT, ID_SPEED, ID_SPECTRUM, ID_COLOR, ID_TRANSMIT, ID_SNIFF, ID_KILL, ID_BACKUP, ID_RESTORE, ID_DRY,
+    ID_SEL_ALL, ID_SEL_WASD, ID_SEL_NONE, ID_SEL_INV };
+static const int NEED_DEV[] = { ID_ACT, ID_REL, ID_RT, ID_RTP, ID_RTR, ID_RATE, ID_INJECT, ID_READ,
+    ID_LMODE, ID_BRIGHT, ID_SPEED, ID_SPECTRUM, ID_COLOR, ID_TRANSMIT, ID_KILL, ID_BACKUP, ID_RESTORE };
+
+static void enable_all(BOOL on) {
+    for (size_t i = 0; i < sizeof ALL_IDS / sizeof ALL_IDS[0]; i++) EnableWindow(GetDlgItem(g_main, ALL_IDS[i]), on);
+    if (on && !g_state.ok) for (size_t i = 0; i < sizeof NEED_DEV / sizeof NEED_DEV[0]; i++) EnableWindow(GetDlgItem(g_main, NEED_DEV[i]), FALSE);
+    if (on && g_state.ok && g_state.fam == 'Y') {     /* read-only family */
+        static const int W[] = { ID_ACT, ID_REL, ID_RT, ID_RTP, ID_RTR, ID_RATE, ID_INJECT, ID_LMODE, ID_BRIGHT, ID_SPEED, ID_SPECTRUM, ID_COLOR, ID_TRANSMIT, ID_KILL, ID_RESTORE };
+        for (size_t i = 0; i < sizeof W / sizeof W[0]; i++) EnableWindow(GetDlgItem(g_main, W[i]), FALSE);
+    }
+    InvalidateRect(g_main, NULL, FALSE);
+}
+
+static void set_edit_mm(HWND e, double v) { char b[32]; snprintf(b, sizeof b, g_state.step > 100 ? "%.3f" : "%.2f", v); SetWindowTextA(e, b); }
+
+/* fill the panels from the keyboard's current values (reference key: first selected, else 'A') */
+static void apply_state_to_ui(void) {
+    map_hotpos();
+    gen_build();
+    if (!g_state.ok) return;
+    g_suppress = 1;
+    if (g_state.have_mag) {
+        int ref = -1;
+        for (int k = 0; k < key_count() && ref < 0; k++) if (key_exists(k) && *key_sel(k) && key_pos(k) >= 0) ref = key_pos(k);
+        for (int p = 0; p < RY_POS && ref < 0; p++) if (g_state.base_ok && pos_hid(g_state.base + p * 4) == 0x04) ref = p;
+        if (ref < 0) ref = 9;
+        double st = g_state.step ? g_state.step : 100;
+        set_edit_mm(g_edit[0], g_state.mag.act[ref] / st); set_edit_mm(g_edit[1], g_state.mag.rel[ref] / st);
+        set_edit_mm(g_edit[2], g_state.mag.rtp[ref] / st); set_edit_mm(g_edit[3], g_state.mag.rtr[ref] / st);
+        g_rt = (g_state.mag.mode[ref] & 0x80) != 0;
+    }
+    for (int i = 0; i < 7; i++) if (RATES[i] == g_state.rate) g_ratesel = i;
+    if (g_state.have_led) {
+        for (int i = 0; i < NLMODES; i++) if (LMODES[i] == g_state.led.mode) g_lmodesel = i;
+        SetWindowLongPtrA(GetDlgItem(g_main, ID_BRIGHT), GWLP_USERDATA, g_state.led.bright);
+        SetWindowLongPtrA(GetDlgItem(g_main, ID_SPEED), GWLP_USERDATA, g_state.led.speed);
+        g_rainbow = g_state.led.colorflag == A.ry.model->dazzle_flag;
+        g_color = RGB(g_state.led.r, g_state.led.g, g_state.led.b);
+    }
+    g_suppress = 0; g_dirty = 0;
+    InvalidateRect(g_map, NULL, FALSE);
+}
+
+static double edit_val(HWND e) { char b[32]; GetWindowTextA(e, b, sizeof b); for (char *p = b; *p; p++) if (*p == ',') *p = '.'; return atof(b); }
+
+static int confirm(const char *what) {
+    if (g_dry) return 1;
+    char m[700];
+    snprintf(m, sizeof m, "%s\n\nThis WRITES to the keyboard. CHUM saves a full backup in its 'backups' folder before the first write.\n\nProceed?", what);
+    return MessageBoxA(g_main, m, "CHUM :: confirm write", MB_YESNO | MB_ICONWARNING | MB_DEFBUTTON2) == IDYES;
+}
+
+static void music_play(void) { if (g_wav_ready && g_wav) PlaySoundA((LPCSTR)g_wav, NULL, SND_MEMORY | SND_ASYNC | SND_LOOP | SND_NODEFAULT); }
+static void toggle_music(void) {
+    g_music = !g_music;
+    if (g_music) music_play(); else PlaySoundA(NULL, NULL, 0);   /* if still rendering, WM_APP_MUSIC starts it */
+}
+/* the tune is synthesised once on a background thread at startup (~0.3 s), then looped from memory */
+static DWORD WINAPI music_thread(LPVOID p) {
+    (void)p; size_t n; g_wav = chum_music_wav(&n);
+    InterlockedExchange(&g_wav_ready, 1);
+    PostMessageA(g_main, WM_APP_MUSIC, 0, 0);
+    return 0;
+}
+
+static void show_nfo(void);
+
+static void on_command(int id, int code) {
+    int back = code == 0xBACC;
+    job *j;
+    switch (id) {
+    case ID_ACT: case ID_REL: case ID_RTP: case ID_RTR:
+        if (code == EN_CHANGE && !g_suppress) g_dirty |= id == ID_ACT ? D_ACT : id == ID_REL ? D_REL : id == ID_RTP ? D_RTP : D_RTR;
+        return;
+    case ID_RT: g_rt = !g_rt; g_dirty |= D_RT; break;
+    case ID_SPECTRUM: g_rainbow = !g_rainbow; InvalidateRect(GetDlgItem(g_main, ID_COLOR), NULL, FALSE); break;
+    case ID_DRY: g_dry = !g_dry; append_log(g_dry ? "dry run ON: writes are simulated and printed here." : "dry run OFF: writes go to the keyboard."); break;
+    case ID_RATE: g_ratesel = (g_ratesel + (back ? 6 : 1)) % 7; g_dirty |= D_RATE; break;
+    case ID_LMODE: g_lmodesel = (g_lmodesel + (back ? NLMODES - 1 : 1)) % NLMODES; break;
+    case ID_HELP: show_nfo(); return;
+    case ID_MUSIC: toggle_music(); break;
+    case ID_MIN: ShowWindow(g_main, SW_MINIMIZE); return;
+    case ID_CLOSE: PostMessageA(g_main, WM_CLOSE, 0, 0); return;
+    case ID_SEL_ALL: case ID_SEL_NONE: case ID_SEL_INV: case ID_SEL_WASD:
+        for (int k = 0; k < key_count(); k++) {
+            if (!key_exists(k)) continue;
+            int *s = key_sel(k), hid = key_hid(k);
+            if (id == ID_SEL_ALL) *s = 1; else if (id == ID_SEL_NONE) *s = 0; else if (id == ID_SEL_INV) *s = !*s;
+            else *s = hid == 0x1A || hid == 0x04 || hid == 0x16 || hid == 0x07;
+        }
+        { char b[64]; snprintf(b, sizeof b, "selection: %d key(s)%s", count_selected(), count_selected() ? "" : " (= all keys)"); append_log(b); }
+        if (!g_dirty) apply_state_to_ui();      /* show the selection's current values, unless you typed new ones */
+        { RECT sr = R(320, 476, 660, 24); InvalidateRect(g_main, &sr, FALSE); }
+        InvalidateRect(g_map, NULL, FALSE); return;
+    case ID_COLOR: {
+        CHOOSECOLORA cc; memset(&cc, 0, sizeof cc); cc.lStructSize = sizeof cc; cc.hwndOwner = g_main;
+        cc.rgbResult = g_color; cc.lpCustColors = g_custom; cc.Flags = CC_FULLOPEN | CC_RGBINIT;
+        if (ChooseColorA(&cc)) { g_color = cc.rgbResult; g_rainbow = 0; InvalidateRect(GetDlgItem(g_main, ID_SPECTRUM), NULL, FALSE); }
+        break; }
+    case ID_CONNECT: j = (job *)calloc(1, sizeof *j); j->k = g_state.ok ? J_DISCONNECT : J_CONNECT; start_job(j); return;
+    case ID_READ: j = (job *)calloc(1, sizeof *j); j->k = J_READ; start_job(j); return;
+    case ID_INJECT: {
+        if (!g_dirty) { append_log("nothing changed in the MAGNETIC panel - edit a value first."); return; }
+        j = (job *)calloc(1, sizeof *j); j->k = J_INJECT; j->dirty = g_dirty;
+        build_keyspec(j->keys, sizeof j->keys);
+        j->act = edit_val(g_edit[0]); j->rel = edit_val(g_edit[1]); j->rtp = edit_val(g_edit[2]); j->rtr = edit_val(g_edit[3]);
+        j->rt = g_rt; j->rate = RATES[g_ratesel];
+        char m[400], *o = m; size_t left = sizeof m; int w;
+        w = snprintf(o, left, "Target: %d key(s)%s\n", count_selected() ? count_selected() : 0, count_selected() ? "" : " -> ALL keys"); o += w; left -= (size_t)w;
+        if (j->dirty & D_ACT) { w = snprintf(o, left, "Actuation -> %.2f mm\n", j->act); o += w; left -= (size_t)w; }
+        if (j->dirty & D_REL) { w = snprintf(o, left, "Release -> %.2f mm\n", j->rel); o += w; left -= (size_t)w; }
+        if (j->dirty & (D_RT | D_RTP | D_RTR)) { w = snprintf(o, left, "Rapid trigger %s (%.2f / %.2f mm)\n", j->rt ? "ON" : "OFF", j->rtp, j->rtr); o += w; left -= (size_t)w; }
+        if (j->dirty & D_RATE) { snprintf(o, left, "Polling -> %d Hz\n", j->rate); }
+        if (!confirm(m)) { free(j); return; }
+        start_job(j); return; }
+    case ID_TRANSMIT: {
+        j = (job *)calloc(1, sizeof *j); j->k = J_TRANSMIT;
+        j->led = g_state.led;
+        j->led.mode = LMODES[g_lmodesel];
+        j->led.bright = (int)GetWindowLongPtrA(GetDlgItem(g_main, ID_BRIGHT), GWLP_USERDATA);
+        j->led.speed = (int)GetWindowLongPtrA(GetDlgItem(g_main, ID_SPEED), GWLP_USERDATA);
+        j->led.colorflag = g_rainbow ? A.ry.model->dazzle_flag : A.ry.model->normal_flag;
+        j->led.r = GetRValue(g_color); j->led.g = GetGValue(g_color); j->led.b = GetBValue(g_color);
+        if (!confirm("Change the lighting.")) { free(j); return; }
+        start_job(j); return; }
+    case ID_SNIFF: j = (job *)calloc(1, sizeof *j); j->k = J_SNIFF; snprintf(g_sniff, sizeof g_sniff, "listening - type now"); start_job(j); return;
+    case ID_KILL:
+        if (!confirm("Turn the analog key-travel stream OFF (command 0x1B 00).")) return;
+        j = (job *)calloc(1, sizeof *j); j->k = J_KILL; start_job(j); return;
+    case ID_BACKUP: case ID_RESTORE: {
+        char path[MAX_PATH] = "";
+        if (id == ID_BACKUP) { time_t t = time(NULL); struct tm *tm = localtime(&t);
+            snprintf(path, sizeof path, "chum-backup-%lu-%04d%02d%02d-%02d%02d.txt", (unsigned long)g_state.id, tm->tm_year + 1900, tm->tm_mon + 1, tm->tm_mday, tm->tm_hour, tm->tm_min); }
+        OPENFILENAMEA o; memset(&o, 0, sizeof o); o.lStructSize = sizeof o; o.hwndOwner = g_main;
+        o.lpstrFilter = "CHUM backup (*.txt)\0*.txt\0All files\0*.*\0"; o.lpstrFile = path; o.nMaxFile = MAX_PATH; o.lpstrDefExt = "txt";
+        o.Flags = OFN_NOCHANGEDIR | (id == ID_BACKUP ? OFN_OVERWRITEPROMPT : OFN_FILEMUSTEXIST);
+        if (!(id == ID_BACKUP ? GetSaveFileNameA(&o) : GetOpenFileNameA(&o))) return;
+        if (id == ID_RESTORE && !confirm("Restore magnetic settings, key matrix, lighting and options from this backup.")) return;
+        j = (job *)calloc(1, sizeof *j); j->k = id == ID_BACKUP ? J_BACKUP : J_RESTORE; snprintf(j->path, sizeof j->path, "%s", path);
+        start_job(j); return; }
+    default: return;
+    }
+    InvalidateRect(GetDlgItem(g_main, id), NULL, FALSE);
+}
+
+/* ------------------------------------------------------------------ README.NFO window */
+static LRESULT CALLBACK nfo_proc(HWND h, UINT m, WPARAM w, LPARAM l) {
+    switch (m) {
+    case WM_CTLCOLORSTATIC: case WM_CTLCOLOREDIT:
+        SetTextColor((HDC)w, C_TEXT); SetBkColor((HDC)w, C_VOID); return (LRESULT)GetStockObject(BLACK_BRUSH);
+    case WM_SIZE: { HWND e = GetDlgItem(h, 1); MoveWindow(e, S(8), S(8), LOWORD(l) - S(16), HIWORD(l) - S(16), TRUE); return 0; }
+    case WM_CLOSE: DestroyWindow(h); return 0;
+    }
+    return DefWindowProcW(h, m, w, l);
+}
+static void show_nfo(void) {
+    HWND h = CreateWindowExW(0, L"ChumNfo", L"README.NFO :: CHUM", WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_THICKFRAME,
+                             CW_USEDEFAULT, CW_USEDEFAULT, S(760), S(640), g_main, NULL, g_inst, NULL);
+    HWND e = CreateWindowExW(0, L"EDIT", HELP_NFO, WS_CHILD | WS_VISIBLE | WS_VSCROLL | ES_MULTILINE | ES_READONLY | ES_AUTOVSCROLL,
+                             0, 0, 10, 10, h, (HMENU)1, g_inst, NULL);
+    SendMessageW(e, WM_SETFONT, (WPARAM)g_font, TRUE);
+    RECT r; GetClientRect(h, &r); SendMessageW(h, WM_SIZE, 0, MAKELPARAM(r.right, r.bottom));
+    HMODULE dwm = LoadLibraryA("dwmapi.dll");
+    if (dwm) { typedef HRESULT (WINAPI *SetAttr)(HWND, DWORD, LPCVOID, DWORD);
+        SetAttr f = (SetAttr)(void *)GetProcAddress(dwm, "DwmSetWindowAttribute");
+        if (f) { BOOL on = TRUE; f(h, 20, &on, sizeof on); COLORREF cap = C_VOID; f(h, 35, &cap, sizeof cap); } }
+    ShowWindow(h, SW_SHOW);
+}
+
+/* ------------------------------------------------------------------ main window */
+static void paint_all(HDC dc, RECT cr) {
+    fill(dc, cr, C_VOID);
+    paint_header(dc, cr);
+    panel(dc, 16, 140, 968, 368, L"KEY MAP");
+    char b[160];
+    snprintf(b, sizeof b, "selected: %d %s", count_selected(), count_selected() ? "key(s)" : "(none = INJECT hits ALL keys)");
+    textA(dc, 330, 481, b, C_TEXT, g_font);
+    snprintf(b, sizeof b, "map: %s", map_kind() == 0 ? "X98HE art (manual)" : map_kind() == 1 ? "generated from your board's P/N" : "matrix grid (your board)");
+    textA(dc, 690, 481, b, C_DIM, g_fontsm);
+    panel(dc, 16, 524, 400, 158, L"MAGNETIC");
+    textA(dc, 28, 545, "ACTUATION", C_TEXT, g_font);  textA(dc, 222, 545, "RELEASE", C_TEXT, g_font);
+    textA(dc, 28, 573, "RAPID TRIG", C_TEXT, g_font); textA(dc, 254, 573, "POLL", C_TEXT, g_font);
+    textA(dc, 28, 601, "RT PRESS", C_TEXT, g_font);   textA(dc, 222, 601, "RT REL", C_TEXT, g_font);
+    for (int i = 0; i < 4; i++) sunken(dc, g_editr[i]);
+    panel(dc, 428, 524, 268, 158, L"PHOTONS");
+    textA(dc, 440, 573, "BRIGHT", C_TEXT, g_font); textA(dc, 440, 597, "SPEED", C_TEXT, g_font);
+    panel(dc, 708, 524, 276, 158, L"COUNTER-INTEL");
+    snprintf(b, sizeof b, "side-channel: %s", g_sniff); textA(dc, 720, 634, b, C_TEXT, g_fontsm);
+    textA(dc, 720, 652, "net: none  autostart: none  fw-flash: none", C_DIM, g_fontsm);
+    panel(dc, 16, 694, 968, 60, L"TERMINAL");
+    /* underwater layer over the panels (behind the controls): faint light shafts, bubbles, chum, blood */
+    paint_rays(dc, 0, 0, HDR_H, 470, MAP_Y, MAP_Y + KBART_H, 16);
+    fx_draw(dc, 0, 0);
+    paint_bottom(dc, cr);
+    frame(dc, cr, C_BORDER);
+}
+
+static LRESULT CALLBACK main_proc(HWND h, UINT m, WPARAM w, LPARAM l) {
+    switch (m) {
+    case WM_CREATE: {
+        g_main = h;
+        mkbtn(h, ID_HELP, 862, 6, 28, 20); mkbtn(h, ID_MUSIC, 894, 6, 40, 20); mkbtn(h, ID_MIN, 938, 6, 24, 20); mkbtn(h, ID_CLOSE, 966, 6, 24, 20);
+        mkbtn(h, ID_CONNECT, 600, 36, 150, 30);
+        g_map = CreateWindowA("ChumMap", "", WS_CHILD | WS_VISIBLE, S(MAP_X), S(MAP_Y), S(KBART_W), S(KBART_H), h, (HMENU)ID_MAP, g_inst, NULL);
+        mkbtn(h, ID_SEL_ALL, 28, 476, 64, 24); mkbtn(h, ID_SEL_WASD, 98, 476, 64, 24); mkbtn(h, ID_SEL_NONE, 168, 476, 64, 24); mkbtn(h, ID_SEL_INV, 238, 476, 76, 24);
+        g_edit[0] = mkedit(h, ID_ACT, 0, 130, 540, 72, 24); g_edit[1] = mkedit(h, ID_REL, 1, 316, 540, 72, 24);
+        mkbtn(h, ID_RT, 130, 568, 108, 24); mkbtn(h, ID_RATE, 290, 568, 114, 24);
+        g_edit[2] = mkedit(h, ID_RTP, 2, 130, 596, 72, 24); g_edit[3] = mkedit(h, ID_RTR, 3, 316, 596, 72, 24);
+        mkbtn(h, ID_INJECT, 28, 634, 182, 34); mkbtn(h, ID_READ, 222, 634, 182, 34);
+        mkbtn(h, ID_LMODE, 440, 540, 244, 24);
+        mkseg(h, ID_BRIGHT, 506, 571, 178, 16, 4); mkseg(h, ID_SPEED, 506, 595, 178, 16, 2);
+        mkbtn(h, ID_SPECTRUM, 440, 616, 118, 24); mkbtn(h, ID_COLOR, 566, 616, 118, 24);
+        mkbtn(h, ID_TRANSMIT, 440, 646, 244, 28);
+        mkbtn(h, ID_SNIFF, 720, 540, 126, 26); mkbtn(h, ID_KILL, 852, 540, 120, 26);
+        mkbtn(h, ID_BACKUP, 720, 572, 126, 26); mkbtn(h, ID_RESTORE, 852, 572, 120, 26);
+        mkbtn(h, ID_DRY, 720, 604, 126, 22);
+        g_log = CreateWindowA("EDIT", "", WS_CHILD | WS_VISIBLE | WS_VSCROLL | ES_MULTILINE | ES_READONLY | ES_AUTOVSCROLL,
+                              S(26), S(706), S(948), S(42), h, (HMENU)ID_LOG, g_inst, NULL);
+        SendMessageA(g_log, WM_SETFONT, (WPARAM)g_fontsm, TRUE);
+        SendMessageA(g_log, EM_SETLIMITTEXT, 0, 0);
+        hook(g_log);
+        append_log("CHUM // offline magnetic-switch trainer. no network code, nothing runs in the background.");
+        append_log("hover anything: the INFO line explains it.  [?] opens README.NFO.  ESTABLISH LINK only reads.");
+        enable_all(TRUE);
+        SetTimer(h, TIMER_ANIM, 33, NULL);
+        { HANDLE t = CreateThread(NULL, 0, music_thread, NULL, 0, NULL); if (t) CloseHandle(t); }
+        return 0; }
+    case WM_NCHITTEST: {
+        LRESULT r = DefWindowProcA(h, m, w, l);
+        if (r == HTCLIENT) { POINT p = { GET_X_LPARAM(l), GET_Y_LPARAM(l) }; ScreenToClient(h, &p); if (p.y < S(HDR_H)) return HTCAPTION; }
+        return r; }
+    case WM_TIMER: {
+        g_anim++;
+        static const float SPD[3] = { 0.4f, 1.0f, 2.2f };
+        for (int L_ = 0; L_ < 3; L_++) for (int i = 0; i < 60; i++) { g_star[L_][i][0] -= SPD[L_]; if (g_star[L_][i][0] < 0) { g_star[L_][i][0] += WIN_W; g_star[L_][i][1] = (float)(rand() % (HDR_H - 4)); } }
+        /* theme targets: link up = water; a write in flight (and ~1.5 s after) = blood */
+        if (g_feed) { g_feed_lvl = g_feed == 2 ? 1.0f : 0.45f; g_feed_hold = 45; }
+        else if (g_feed_hold > 0 && --g_feed_hold == 0) g_feed_lvl = 0;
+        float tw0 = g_tw, tb0 = g_tb, tw_t = g_state.ok ? 1.0f : 0.0f, tb_t = g_state.ok ? g_feed_lvl : 0.0f;
+        g_tw += (tw_t - g_tw) * 0.05f; if (fabsf(tw_t - g_tw) < 0.003f) g_tw = tw_t;
+        g_tb += (tb_t - g_tb) * 0.10f; if (fabsf(tb_t - g_tb) < 0.003f) g_tb = tb_t;
+        theme_compute();
+        fx_step(); glitch_tick();
+        int themed = g_tw > 0 || g_tb > 0 || g_fx_alive;
+        if (themed) { InvalidateRect(h, NULL, FALSE); InvalidateRect(g_map, NULL, FALSE); }
+        else {
+            RECT hr = { 0, 0, S(WIN_W), S(HDR_H) }; InvalidateRect(h, &hr, FALSE);
+            RECT br = { 0, S(758), S(WIN_W), S(WIN_H) }; InvalidateRect(h, &br, FALSE);
+            if (g_anim % 3 == 0) { for (int k = 0; k < key_count(); k++) if (key_exists(k) && *key_sel(k)) { InvalidateRect(g_map, NULL, FALSE); break; } }
+        }
+        /* while the palette is fading, repaint the child controls (buttons, edits, terminal) every few frames */
+        if ((g_tw != tw0 || g_tb != tb0) && g_anim % 3 == 0) RedrawWindow(h, NULL, NULL, RDW_INVALIDATE | RDW_ALLCHILDREN);
+        else if (g_hover) InvalidateRect(g_hover, NULL, FALSE);
+        return 0; }
+    case WM_ERASEBKGND: return 1;
+    case WM_PAINT: {
+        PAINTSTRUCT ps; HDC dc = BeginPaint(h, &ps); RECT cr; GetClientRect(h, &cr);
+        HDC mem = CreateCompatibleDC(dc); HBITMAP bm = CreateCompatibleBitmap(dc, cr.right, cr.bottom); HGDIOBJ ob = SelectObject(mem, bm);
+        paint_all(mem, cr);
+        BitBlt(dc, ps.rcPaint.left, ps.rcPaint.top, ps.rcPaint.right - ps.rcPaint.left, ps.rcPaint.bottom - ps.rcPaint.top, mem, ps.rcPaint.left, ps.rcPaint.top, SRCCOPY);
+        SelectObject(mem, ob); DeleteObject(bm); DeleteDC(mem);
+        EndPaint(h, &ps); return 0; }
+    case WM_CTLCOLOREDIT: case WM_CTLCOLORSTATIC: {
+        HDC dc = (HDC)w; HWND c = (HWND)l;
+        if (c == g_log) { SetTextColor(dc, C_TEXT); SetBkColor(dc, C_PANEL); SetDCBrushColor(dc, C_PANEL); return (LRESULT)GetStockObject(DC_BRUSH); }
+        SetTextColor(dc, IsWindowEnabled(c) ? C_CYAN : C_DIM); SetBkColor(dc, C_DEEP); SetDCBrushColor(dc, C_DEEP); return (LRESULT)GetStockObject(DC_BRUSH); }
+    case WM_DRAWITEM: draw_button((DRAWITEMSTRUCT *)l); return TRUE;
+    case WM_COMMAND:
+        on_command(LOWORD(w), HIWORD(w));
+        return 0;
+    case WM_APP_HOVER: { RECT ir = { 0, S(758), S(WIN_W), S(778) }; InvalidateRect(h, &ir, FALSE);
+        if (w) { RECT sr = R(320, 476, 660, 24); InvalidateRect(h, &sr, FALSE); } return 0; }
+    case WM_APP_LOG: { char *s = (char *)l; append_log(s); free(s); return 0; }
+    case WM_APP_MUSIC: if (g_music) music_play(); InvalidateRect(GetDlgItem(h, ID_MUSIC), NULL, FALSE); return 0;
+    case WM_APP_STATE: {
+        dev_state *s = (dev_state *)l;
+        if (s) { int kind = (int)w, was = g_state.ok; g_state = *s; free(s);
+            if (!was && g_state.ok) spawn_chum();                    /* bait in the water */
+            if (was && !g_state.ok) append_log("offline. the water clears.");
+            if (kind != J_SNIFF && kind != J_BACKUP && kind != J_KILL) apply_state_to_ui();
+            if (kind == J_SNIFF) snprintf(g_sniff, sizeof g_sniff, "see terminal report");
+        }
+        snprintf(g_status, sizeof g_status, "%s", g_state.ok ? "ONLINE" : "OFFLINE");
+        InvalidateRect(g_map, NULL, FALSE);
+        return 0; }
+    case WM_APP_DONE:
+        InterlockedExchange(&g_busy, 0);
+        g_feed = 0;                                                   /* blood lingers for g_feed_hold frames */
+        InvalidateRect(GetDlgItem(h, ID_CONNECT), NULL, FALSE);
+        enable_all(TRUE);
+        for (size_t i = 0; i < sizeof ALL_IDS / sizeof ALL_IDS[0]; i++) InvalidateRect(GetDlgItem(h, ALL_IDS[i]), NULL, FALSE);
+        return 0;
+    case WM_CLOSE:
+        if (g_busy && MessageBoxA(h, "An operation is still running. Quit anyway?", "CHUM", MB_YESNO | MB_ICONQUESTION) != IDYES) return 0;
+        DestroyWindow(h); return 0;
+    case WM_DESTROY: KillTimer(h, TIMER_ANIM); PlaySoundA(NULL, NULL, 0); PostQuitMessage(0); return 0;
+    }
+    return DefWindowProcA(h, m, w, l);
+}
+
+static HFONT mkfont(int pt, int weight, const char *face) {
+    return CreateFontA(-MulDiv(pt, g_dpi, 72), 0, 0, 0, weight, 0, 0, 0, DEFAULT_CHARSET, OUT_TT_PRECIS, CLIP_DEFAULT_PRECIS,
+                       CLEARTYPE_QUALITY, FIXED_PITCH | FF_MODERN, face);
+}
+
+static void load_resources(void) {
+    g_art = (HBITMAP)LoadImageA(g_inst, MAKEINTRESOURCEA(10), IMAGE_BITMAP, 0, 0, LR_CREATEDIBSECTION);
+    HRSRC rs = FindResourceA(g_inst, MAKEINTRESOURCEA(11), MAKEINTRESOURCEA(10) /* RT_RCDATA */);
+    if (rs) {
+        const uint8_t *p = (const uint8_t *)LockResource(LoadResource(g_inst, rs));
+        uint32_t w = *(const uint32_t *)p, hh = *(const uint32_t *)(p + 4);
+        BITMAPINFO bi; memset(&bi, 0, sizeof bi);
+        bi.bmiHeader.biSize = sizeof bi.bmiHeader; bi.bmiHeader.biWidth = (LONG)w; bi.bmiHeader.biHeight = -(LONG)hh;
+        bi.bmiHeader.biPlanes = 1; bi.bmiHeader.biBitCount = 32; bi.bmiHeader.biCompression = BI_RGB;
+        void *bits; g_logo = CreateDIBSection(NULL, &bi, DIB_RGB_COLORS, &bits, NULL, 0);
+        if (g_logo) { memcpy(bits, p + 8, (size_t)w * hh * 4); g_logo_w = (int)w; g_logo_h = (int)hh; }
+        /* red and cyan ghosts for the RGB-split glitch (premultiplied: luminance <= alpha) */
+        uint32_t *rb, *cb; g_logo_r = make_dib((int)w, (int)hh, &rb); g_logo_c = make_dib((int)w, (int)hh, &cb);
+        if (g_logo && g_logo_r && g_logo_c) {
+            const uint8_t *src = p + 8;
+            for (size_t i = 0; i < (size_t)w * hh; i++) {
+                uint32_t B = src[i * 4], G = src[i * 4 + 1], R_ = src[i * 4 + 2], A_ = src[i * 4 + 3];
+                uint32_t l = R_ > G ? R_ : G; if (B > l) l = B;
+                rb[i] = (l * 20 / 100) | ((l * 12 / 100) << 8) | (l << 16) | (A_ << 24);
+                cb[i] = l | (l << 8) | ((l * 10 / 100) << 16) | (A_ << 24);
+            }
+        }
+    }
+}
+
+int WINAPI WinMain(HINSTANCE inst, HINSTANCE prev, LPSTR cmd, int show) {
+    (void)prev; (void)cmd;
+    g_inst = inst;
+    HDC sdc = GetDC(NULL); g_dpi = GetDeviceCaps(sdc, LOGPIXELSX); ReleaseDC(NULL, sdc);
+    g_font = mkfont(9, FW_NORMAL, "Consolas"); g_fontb = mkfont(9, FW_BOLD, "Consolas"); g_fontsm = mkfont(8, FW_NORMAL, "Consolas");
+    g_fontscroll = mkfont(13, FW_BOLD, "Consolas"); g_fonttitle = mkfont(9, FW_BOLD, "Consolas");
+    theme_compute(); fx_init();
+    static const COLORREF pal[16] = { RGB(46,155,255), RGB(64,214,255), RGB(0,90,255), RGB(120,170,255), RGB(0,255,230), RGB(160,120,255),
+        RGB(255,255,255), RGB(20,40,120), RGB(0,180,255), RGB(90,0,255), RGB(0,255,140), RGB(255,84,120), RGB(255,200,0), RGB(0,60,140), RGB(140,220,255), RGB(30,30,60) };
+    memcpy(g_custom, pal, sizeof pal);
+    srand((unsigned)GetTickCount());
+    for (int l = 0; l < 3; l++) for (int i = 0; i < 60; i++) { g_star[l][i][0] = (float)(rand() % WIN_W); g_star[l][i][1] = (float)(rand() % (HDR_H - 4)); }
+    load_resources();
+
+    ry_init(&A.ry, NULL, gui_log, NULL);
+    { char exe[MAX_PATH]; GetModuleFileNameA(NULL, exe, MAX_PATH); char *s = strrchr(exe, '\\'); if (s) *s = 0;
+      snprintf(A.backup_dir, sizeof A.backup_dir, "%s\\backups", exe); CreateDirectoryA(A.backup_dir, NULL); }
+
+    WNDCLASSA c1; memset(&c1, 0, sizeof c1); c1.lpfnWndProc = seg_proc; c1.hInstance = inst; c1.lpszClassName = "ChumSeg"; c1.hCursor = LoadCursor(NULL, IDC_HAND); RegisterClassA(&c1);
+    WNDCLASSA c2; memset(&c2, 0, sizeof c2); c2.lpfnWndProc = map_proc; c2.hInstance = inst; c2.lpszClassName = "ChumMap"; c2.hCursor = LoadCursor(NULL, IDC_HAND); RegisterClassA(&c2);
+    WNDCLASSW c3; memset(&c3, 0, sizeof c3); c3.lpfnWndProc = nfo_proc; c3.hInstance = inst; c3.lpszClassName = L"ChumNfo"; c3.hCursor = LoadCursor(NULL, IDC_ARROW);
+    c3.hbrBackground = (HBRUSH)GetStockObject(BLACK_BRUSH); c3.hIcon = LoadIconA(inst, MAKEINTRESOURCEA(1)); RegisterClassW(&c3);
+    WNDCLASSEXA wc; memset(&wc, 0, sizeof wc); wc.cbSize = sizeof wc;
+    wc.lpfnWndProc = main_proc; wc.hInstance = inst; wc.lpszClassName = "ChumMain"; wc.hCursor = LoadCursor(NULL, IDC_ARROW);
+    wc.hIcon = (HICON)LoadImageA(inst, MAKEINTRESOURCEA(1), IMAGE_ICON, GetSystemMetrics(SM_CXICON), GetSystemMetrics(SM_CYICON), 0);
+    wc.hIconSm = (HICON)LoadImageA(inst, MAKEINTRESOURCEA(1), IMAGE_ICON, GetSystemMetrics(SM_CXSMICON), GetSystemMetrics(SM_CYSMICON), 0);
+    RegisterClassExA(&wc);
+
+    int W = S(WIN_W), H = S(WIN_H);
+    RECT wa; SystemParametersInfoA(SPI_GETWORKAREA, 0, &wa, 0);
+    HWND h = CreateWindowExA(WS_EX_APPWINDOW, "ChumMain", "CHUM", WS_POPUP | WS_MINIMIZEBOX | WS_SYSMENU | WS_CLIPCHILDREN,
+                             wa.left + (wa.right - wa.left - W) / 2, wa.top + (wa.bottom - wa.top - H) / 2, W, H, NULL, NULL, inst, NULL);
+    ShowWindow(h, show); UpdateWindow(h);
+    MSG msg;
+    while (GetMessageA(&msg, NULL, 0, 0) > 0) { TranslateMessage(&msg); DispatchMessageA(&msg); }
+    app_close(&A);
+    return 0;
+}

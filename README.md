@@ -1,4 +1,4 @@
-# CHUM v1.3
+# CHUM v1.4
 <p align="center">
   <img src="docs/1.png">
   <img src="docs/2.png">
@@ -95,6 +95,36 @@ The ABNT2 submenu fixes this one key at a time:
 | types `; :` | the ANSI slash code (0x38) | `;`, and `:` with Shift. Put it on a key you don't need, such as Scroll Lock. |
 
 The numpad `/` always types `/` in any layout.
+
+### ▓▒░ KEY TEST: check what every key really types
+<p align="center"><img src="docs/key-test.png" width="720"></p>
+
+Press **[ ] KEY TEST** under the map, then type. For every key press, the INFO line shows the whole chain:
+
+> printed **Slash** → sends **Intl1 (0x87)** → Windows typed **'/'**   [Portuguese (Brazil ABNT2)]
+
+What you'll see:
+
+| Mark | Meaning |
+|---|---|
+| Key lights up | Held down right now. A bubble rises from it. |
+| Green tick | This key has reached Windows at least once. Sweep the whole board to find dead switches. The counter shows *N of M keys seen*. |
+| Red **CH** tag | The key fired again within 25 ms of being released. This is possible **chatter**: raise DEBOUNCE or check the switch. |
+| Terminal line | Logged for remapped keys and accent (dead) keys, e.g. `printed P -> sends O -> typed 'o'`. |
+
+Limits:
+- **Read-only.** Nothing is sent to the keyboard.
+- **Focus only.** CHUM sees keys only while its window has focus. There's no system-wide keyboard hook, so the test pauses when you click away; click the map to resume.
+- **Fn and media keys never show.** They're handled inside the keyboard and never reach Windows.
+
+#### 5-minute hardware check (do this once after remapping)
+1. In Windows, switch to the layout you actually use (for example Portuguese (Brazil ABNT2)), then link the keyboard.
+2. Right-click the printed `/` key › ABNT2 › **Quick fix**.
+3. Turn on KEY TEST and press `/`. The INFO line must say *typed '/'*. Press Shift+`/`: it must say *'?'*.
+   - If the key gives nothing, your firmware ignores Intl1. Right-click › ABNT2 › **types /** (AltGr+Q).
+4. Right-click O › **Swap with...** › click P. Press O and P: each must type the other letter.
+5. Right-click › **Undo** (or **Reset ALL**). O and P type themselves again.
+6. Sweep every key once and check every key gets a green tick, with no red CH tags.
 
 ### ▓▒░ MAGNETIC: switch behaviour
 | Control | What it does |

@@ -5,7 +5,7 @@
   ╚██████╗██║  ██║╚██████╔╝██║ ╚═╝ ██║
    ╚═════╝╚═╝  ╚═╝ ╚═════╝ ╚═╝     ╚═╝
 
-        C H U M   v1.3   ::   magnetic switch trainer for RY5088 keyboards
+        C H U M   v1.4   ::   magnetic switch trainer for RY5088 keyboards
         ─────────────────────────────────────────────────────────────────
         chum (n.): the bloody bait thrown in the water to pull sharks in.
         this one is for the Attack Shark crowd... and 500+ other boards.
@@ -59,6 +59,18 @@
    amber tag ...... key is REMAPPED: shows what it types now (->P, ->/?)
    hover .......... shows that key's actuation, release, RT and dead zone
  Nothing selected = changes apply to ALL keys.
+
+╔══════════════════════════════════════════════════════════════════════════╗
+║  ▓▒░ KEY TEST   (button under the map)                                   ║
+╚══════════════════════════════════════════════════════════════════════════╝
+ Press keys: the INFO line shows  printed key -> code sent -> what Windows
+ typed  with your current Windows layout. READ-ONLY, sees keys only while
+ CHUM has focus (no keyboard hook). Fn / media keys never reach Windows.
+   lit key ....... held down now
+   green tick .... reached Windows at least once (sweep to find dead keys)
+   red CH ........ fired again <25 ms after release: possible chatter
+ 5-minute check after an ABNT2 fix: press '/' -> must type '/', Shift -> '?'.
+ Nothing? the firmware ignores Intl1: right-click > ABNT2 > types / (AltGr+Q).
 
 ╔══════════════════════════════════════════════════════════════════════════╗
 ║  ▓▒░ REMAP   (right-click any key)                                       ║

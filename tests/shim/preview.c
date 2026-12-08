@@ -88,6 +88,10 @@ HMODULE LoadLibraryA(LPCSTR n) { (void)n; return NULL; }
 void *GetProcAddress(HMODULE m, LPCSTR n) { (void)m; (void)n; return NULL; }
 const void *chum_music_wav(size_t *len) { *len = 0; return NULL; }
 HMENU CreatePopupMenu(void) { return NULL; }
+BOOL PeekMessageA(MSG *m, HWND h, UINT a, UINT b, UINT f) { (void)m; (void)h; (void)a; (void)b; (void)f; return 0; }
+static LONG g_fake_time = 1000;
+LONG GetMessageTime(void) { return g_fake_time; }
+BOOL GetKeyboardLayoutNameA(LPSTR b) { strcpy(b, "00010416"); return 1; }
 BOOL AppendMenuA(HMENU m, UINT f, UINT_PTR id, LPCSTR s) { (void)m; (void)f; (void)id; (void)s; return 1; }
 BOOL TrackPopupMenu(HMENU m, UINT f, int x, int y, int r, HWND h, const RECT *rc) { (void)m; (void)f; (void)x; (void)y; (void)r; (void)h; (void)rc; return 0; }
 BOOL DestroyMenu(HMENU m) { (void)m; return 1; }
@@ -187,6 +191,21 @@ int main(int argc, char **argv) {
       tick(30); g_gl_left = 0; g_gl_next = 999;
       snprintf(p, sizeof p, "%s_03b_remaps.ppm", out); frame_out(p);
       g_swap_from = -1;
+      /* key test: sweep a few keys, then hold the printed '/' key (now Intl1, typed '/' under ABNT2) */
+      kt_toggle(); g_kt_focus = 1;
+      static const int SC[] = { 0x10, 0x11, 0x12, 0x13, 0x14, 0x1E, 0x1F, 0x20, 0x18, 0x19, 0x39, 0x2A, 0x02, 0x03 };
+      for (unsigned i = 0; i < sizeof SC / sizeof SC[0]; i++) {
+          g_fake_time += 120; map_proc(g_map, WM_KEYDOWN, 0, (LPARAM)SC[i] << 16);
+          g_fake_time += 60; map_proc(g_map, WM_KEYUP, 0, ((LPARAM)SC[i] << 16) | (1L << 30) | (1L << 31));
+      }
+      /* chatter on W: released and pressed again 12 ms later */
+      g_fake_time += 100; map_proc(g_map, WM_KEYDOWN, 0, (LPARAM)0x11 << 16); g_fake_time += 12; map_proc(g_map, WM_KEYUP, 0, (LPARAM)0x11 << 16);
+      g_fake_time += 12; map_proc(g_map, WM_KEYDOWN, 0, (LPARAM)0x11 << 16); map_proc(g_map, WM_KEYUP, 0, (LPARAM)0x11 << 16);
+      g_fake_time += 200; map_proc(g_map, WM_KEYDOWN, 0, (LPARAM)0x73 << 16); map_proc(g_map, WM_CHAR, '/', 0);
+      tick(3); g_gl_left = 0; g_gl_next = 999;
+      snprintf(p, sizeof p, "%s_03d_keytest.ppm", out); frame_out(p);
+      printf("INFO: %s\n", g_info);
+      kt_toggle();
       /* the remap prompt */
       snprintf(g_ask_title, sizeof g_ask_title, "REMAP  Slash  (pos %d)  -  now types Intl1", ps); g_ask_err[0] = 0;
       HWND d = mkw("ChumAsk", 0, 0, 480, 176, NULL, 0);

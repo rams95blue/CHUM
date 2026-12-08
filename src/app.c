@@ -104,9 +104,15 @@ int app_load_base(app_t *a) {
     return 0;
 }
 
+const uint8_t *app_names_matrix(app_t *a) {
+    if (a->ry.model && a->ry.model->default_matrix) return a->ry.model->default_matrix;
+    return a->base_ok ? a->base : NULL;
+}
+
 const char *app_pos_name(app_t *a, int pos, char *buf, size_t n) {
-    if (!a->base_ok) { snprintf(buf, n, "pos%d", pos); return buf; }
-    const uint8_t *m = a->base + pos * 4;
+    const uint8_t *names = app_names_matrix(a);
+    if (!names) { snprintf(buf, n, "pos%d", pos); return buf; }
+    const uint8_t *m = names + pos * 4;
     if (m[0] == 0 && m[1] == 0 && m[3] == 0 && m[2]) {
         const char *nm = hid_usage_name(m[2]);
         if (nm) { snprintf(buf, n, "%s", nm); return buf; }
@@ -121,10 +127,11 @@ int app_parse_keys(app_t *a, const char *spec, int sel[RY_POS]) {
     memset(sel, 0, sizeof(int) * RY_POS);
     int count = 0;
     app_load_base(a);
+    const uint8_t *names = app_names_matrix(a);
     if (!spec || !*spec || !strcmp(spec, "all")) {
         for (int i = 0; i < RY_POS; i++) {
-            const uint8_t *m = a->base + i * 4;
-            if (!a->base_ok || m[0] || m[1] || m[2] || m[3]) { sel[i] = 1; count++; }
+            const uint8_t *m = names ? names + i * 4 : NULL;
+            if (!m || m[0] || m[1] || m[2] || m[3]) { sel[i] = 1; count++; }
         }
         return count;
     }
@@ -139,17 +146,161 @@ int app_parse_keys(app_t *a, const char *spec, int sel[RY_POS]) {
         }
         int u = hid_usage_from_name(tok), hit = 0;
         if (u < 0 && strcmp(tok, "Fn") && strcmp(tok, "fn")) { L("Unknown key name '%s'", tok); return -1; }
-        for (int i = 0; i < RY_POS && a->base_ok; i++) {
-            const uint8_t *m = a->base + i * 4;
+        for (int i = 0; i < RY_POS && names; i++) {
+            const uint8_t *m = names + i * 4;
             int isfn = m[0] == 10 && m[1] == 1;
             if ((u >= 0 && m[0] == 0 && m[1] == 0 && m[2] == u && m[3] == 0) || (u < 0 && isfn)) {
                 if (!sel[i]) count++;
                 sel[i] = 1; hit = 1;
             }
         }
-        if (!hit) { L("Key '%s' is not on this keyboard's current layer.", tok); return -1; }
+        if (!hit) { L("Key '%s' is not on this keyboard.", tok); return -1; }
     }
     return count;
+}
+
+
+/* ------------------------------------------------------------------ keymap */
+int app_keymap_layer(app_t *a) {
+    int p = ry_get_profile(&a->ry);
+    return (p < 0 || p >= RY_LAYERS) ? 0 : p;
+}
+int app_read_layer(app_t *a, uint8_t out[RY_POS * 4]) {
+    if (ry_get_keymatrix(&a->ry, app_keymap_layer(a), 0, out)) return 1;
+    L("Could not read the key matrix.");
+    return 0;
+}
+int app_parse_target(app_t *a, const char *s, uint8_t cfg[4]) {
+    memset(cfg, 0, 4);
+    if (!s || !*s) { L("Empty target."); return 0; }
+    if (!strcmp(s, "disable") || !strcmp(s, "none") || !strcmp(s, "off")) return 1;
+    if (!strcmp(s, "Fn") || !strcmp(s, "fn")) { cfg[0] = 10; cfg[1] = 1; return 1; }
+    char tmp[128]; snprintf(tmp, sizeof tmp, "%s", s);
+    int key = 0;
+    /* split on '+' but keep a bare "+" usable for KP+ style names */
+    for (char *t = strtok(tmp, "+"); t; t = strtok(NULL, "+")) {
+        while (*t == ' ') t++;
+        int u = hid_usage_from_name(t);
+        if (u < 0 || u > 0xFF) { L("Unknown key '%s'.", t); return 0; }
+        if (u >= 0xE0 && u <= 0xE7) cfg[1] |= (uint8_t)(1 << (u - 0xE0));
+        else { if (key) { L("Only one non-modifier key per combo."); return 0; } key = u; }
+    }
+    if (!key && cfg[1]) {               /* a modifier alone is sent as the key itself */
+        for (int b = 0; b < 8; b++) if (cfg[1] == (1 << b)) { key = 0xE0 + b; cfg[1] = 0; }
+    }
+    cfg[2] = (uint8_t)key;
+    return 1;
+}
+const char *app_action_name(const uint8_t m[4], char *buf, size_t n) {
+    if (!m[0] && !m[1] && !m[2] && !m[3]) { snprintf(buf, n, "disabled"); return buf; }
+    if (m[0] == 10 && m[1] == 1) { snprintf(buf, n, "Fn"); return buf; }
+    if (m[0] == 0 && m[3] == 0) {
+        size_t o = 0; buf[0] = 0;
+        for (int b = 0; b < 8; b++) if (m[1] & (1 << b)) o += (size_t)snprintf(buf + o, o < n ? n - o : 0, "%s+", hid_usage_name(0xE0 + b));
+        if (m[2]) {
+            const char *nm = hid_usage_name(m[2]);
+            if (nm) snprintf(buf + o, o < n ? n - o : 0, "%s", nm); else snprintf(buf + o, o < n ? n - o : 0, "0x%02X", m[2]);
+        } else if (o && o <= n) buf[o - 1] = 0;
+        return buf;
+    }
+    snprintf(buf, n, "[%02X %02X %02X %02X]", m[0], m[1], m[2], m[3]);
+    return buf;
+}
+static int count_fn(const uint8_t *km) { int n = 0; for (int i = 0; i < RY_POS; i++) if (km[i * 4] == 10 && km[i * 4 + 1] == 1) n++; return n; }
+
+/* write one slot and (for real writes) read the layer back to prove it landed */
+static int put_key(app_t *a, int layer, int pos, const uint8_t cfg[4]) {
+    if (!ry_set_key_simple(&a->ry, layer, 0, pos, cfg)) { L("Write failed at pos %d.", pos); return 0; }
+    return 1;
+}
+static int verify_layer(app_t *a, int layer, const uint8_t *want, const int *poss, int n) {
+    if (a->ry.dry_run) return 1;
+    uint8_t now[RY_POS * 4];
+    if (!ry_get_keymatrix(&a->ry, layer, 0, now)) { L("Could not read back to verify."); return 0; }
+    for (int i = 0; i < n; i++)
+        if (memcmp(now + poss[i] * 4, want + poss[i] * 4, 4)) { L("Verify FAILED at pos %d - the keyboard kept its old action.", poss[i]); return 0; }
+    return 1;
+}
+int app_remap(app_t *a, int pos, const uint8_t cfg[4], int force) {
+    if (pos < 0 || pos >= RY_POS) return 0;
+    if (!app_gate(a, CAP_KEYMAP)) return 0;
+    int layer = app_keymap_layer(a);
+    uint8_t km[RY_POS * 4];
+    if (!app_read_layer(a, km)) return 0;
+    uint8_t *slot = km + pos * 4;
+    char from[48], to[48], nm[32];
+    app_pos_name(a, pos, nm, sizeof nm); app_action_name(slot, from, sizeof from); app_action_name(cfg, to, sizeof to);
+    if (!memcmp(slot, cfg, 4)) { L("%s already types %s - nothing to do.", nm, to); return 1; }
+    int is_fn = slot[0] == 10 && slot[1] == 1, to_fn = cfg[0] == 10 && cfg[1] == 1;
+    if (is_fn && !to_fn && count_fn(km) <= 1 && !force) {
+        L("Refusing: %s is the only Fn key - remapping it would lose the Fn layer (CLI: add --force; the window asks first).", nm);
+        return 0;
+    }
+    if (!app_before_write(a)) return 0;
+    memcpy(slot, cfg, 4);
+    if (!put_key(a, layer, pos, cfg) || !verify_layer(a, layer, km, &pos, 1)) return 0;
+    L("%s %s: %s -> %s  (profile %d)", a->ry.dry_run ? "[dry run] would remap" : "remapped", nm, from, to, layer + 1);
+    a->base_ok = 0;
+    return 1;
+}
+int app_swap(app_t *a, int p1, int p2) {
+    if (p1 < 0 || p2 < 0 || p1 >= RY_POS || p2 >= RY_POS || p1 == p2) { L("Pick two different keys to swap."); return 0; }
+    if (!app_gate(a, CAP_KEYMAP)) return 0;
+    int layer = app_keymap_layer(a);
+    uint8_t km[RY_POS * 4], t[4];
+    if (!app_read_layer(a, km)) return 0;
+    char n1[32], n2[32], a1[48], a2[48];
+    app_pos_name(a, p1, n1, sizeof n1); app_pos_name(a, p2, n2, sizeof n2);
+    app_action_name(km + p1 * 4, a1, sizeof a1); app_action_name(km + p2 * 4, a2, sizeof a2);
+    if (!memcmp(km + p1 * 4, km + p2 * 4, 4)) { L("%s and %s already do the same thing - nothing to swap.", n1, n2); return 1; }
+    if (!app_before_write(a)) return 0;
+    memcpy(t, km + p1 * 4, 4); memcpy(km + p1 * 4, km + p2 * 4, 4); memcpy(km + p2 * 4, t, 4);
+    int poss[2] = { p1, p2 };
+    if (!put_key(a, layer, p1, km + p1 * 4) || !put_key(a, layer, p2, km + p2 * 4) || !verify_layer(a, layer, km, poss, 2)) return 0;
+    L("%s %s <-> %s: %s now types %s, %s now types %s  (profile %d)", a->ry.dry_run ? "[dry run] would swap" : "swapped",
+      n1, n2, n1, a2, n2, a1, layer + 1);
+    a->base_ok = 0;
+    return 1;
+}
+int app_reset_keys(app_t *a, const int sel[RY_POS]) {
+    const uint8_t *def = a->ry.model ? a->ry.model->default_matrix : NULL;
+    if (!def) { L("No built-in default layout for this model - use restore from a backup instead."); return 0; }
+    if (!app_gate(a, CAP_KEYMAP)) return 0;
+    int layer = app_keymap_layer(a), poss[RY_POS], n = 0;
+    uint8_t km[RY_POS * 4];
+    if (!app_read_layer(a, km)) return 0;
+    for (int p = 0; p < RY_POS; p++) if (sel[p] && memcmp(km + p * 4, def + p * 4, 4)) poss[n++] = p;
+    if (!n) { L("Already at the default layout - nothing to reset."); return 1; }
+    if (!app_before_write(a)) return 0;
+    for (int i = 0; i < n; i++) {
+        memcpy(km + poss[i] * 4, def + poss[i] * 4, 4);
+        if (!put_key(a, layer, poss[i], def + poss[i] * 4)) return 0;
+    }
+    if (!verify_layer(a, layer, km, poss, n)) return 0;
+    L("%s %d key(s) to the default layout (profile %d).", a->ry.dry_run ? "[dry run] would reset" : "reset", n, layer + 1);
+    a->base_ok = 0;
+    return n;
+}
+int app_list_remaps(app_t *a) {
+    const uint8_t *def = a->ry.model ? a->ry.model->default_matrix : NULL;
+    uint8_t km[RY_POS * 4];
+    if (!app_read_layer(a, km)) return -1;
+    if (!def) { L("No built-in default layout for this model, so remaps cannot be detected. Current layer:"); }
+    int n = 0;
+    for (int p = 0; p < RY_POS; p++) {
+        char nm[32], cur[48], was[48];
+        if (def) {
+            if (!memcmp(km + p * 4, def + p * 4, 4)) continue;
+            app_pos_name(a, p, nm, sizeof nm); app_action_name(km + p * 4, cur, sizeof cur); app_action_name(def + p * 4, was, sizeof was);
+            L("  %-14s pos %3d  types %-16s (default %s)", nm, p, cur, was);
+        } else {
+            if (!km[p * 4] && !km[p * 4 + 1] && !km[p * 4 + 2] && !km[p * 4 + 3]) continue;
+            app_action_name(km + p * 4, cur, sizeof cur); L("  pos %3d  types %s", p, cur);
+        }
+        n++;
+    }
+    if (def) L(n ? "%d key(s) remapped on profile %d." : "No remaps on profile %d - default layout.", n ? n : app_keymap_layer(a) + 1, app_keymap_layer(a) + 1);
+    return n;
 }
 
 /* ------------------------------------------------------------------ backup gate */

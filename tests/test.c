@@ -3,6 +3,7 @@
 #include <string.h>
 #include <stdlib.h>
 #include "../src/app.h"
+#include "../src/x98he_matrix.h"
 
 extern int mock_bad_checksums, mock_sets, mock_gets, mock_device_id;
 void mock_reset(void);
@@ -108,6 +109,41 @@ int main(void) {
     int caps = posof(a, "CapsLock");
     CHECK(ry_set_key_simple(&a->ry, 0, 0, caps, cfg), "Caps -> LCtrl+C");
     CHECK(!memcmp(mock_km(0, 0) + caps * 4, cfg, 4), "matrix slot updated");
+
+    puts("[keymap: names stay physical, swap, ABNT2, guard, reset]");
+    a->auto_backup_done = 1;
+    CHECK(posof(a, "CapsLock") == caps, "printed name still finds the remapped Caps key");
+    { uint8_t t[4]; char b[48];
+      CHECK(app_parse_target(a, "LCtrl+LShift+Esc", t) && t[1] == 0x03 && t[2] == 0x29, "combo target");
+      CHECK(app_parse_target(a, "Intl1", t) && t[2] == 0x87 && app_parse_target(a, "ABNT2Slash", t) && t[2] == 0x87, "ABNT2 '/ ?' = Intl1 0x87");
+      CHECK(app_parse_target(a, "Fn", t) && t[0] == 10 && t[1] == 1, "Fn target");
+      CHECK(app_parse_target(a, "disable", t) && !t[0] && !t[1] && !t[2] && !t[3], "disable target");
+      CHECK(!app_parse_target(a, "Bogus", t), "unknown target rejected");
+      CHECK(!app_parse_target(a, "A+B", t), "two plain keys rejected");
+      CHECK(!strcmp(app_action_name(cfg, b, sizeof b), "LCtrl+C"), "action name LCtrl+C");
+      uint8_t ra[4] = { 0, 0x40, 0x14, 0 }; CHECK(!strcmp(app_action_name(ra, b, sizeof b), "RAlt+Q"), "action name RAlt+Q"); }
+    int po = posof(a, "O"), pp = posof(a, "P"), sl = posof(a, "Slash");
+    uint8_t o0[4], p0[4]; memcpy(o0, mock_km(0, 0) + po * 4, 4); memcpy(p0, mock_km(0, 0) + pp * 4, 4);
+    a->ry.dry_run = 1; int before2 = mock_sets;
+    CHECK(app_swap(a, po, pp) && mock_sets == before2 && !memcmp(mock_km(0, 0) + po * 4, o0, 4), "dry-run swap sends nothing");
+    a->ry.dry_run = 0;
+    CHECK(app_swap(a, po, pp), "swap O <-> P");
+    CHECK(!memcmp(mock_km(0, 0) + po * 4, p0, 4) && !memcmp(mock_km(0, 0) + pp * 4, o0, 4), "O types P, P types O");
+    CHECK(posof(a, "O") == po && posof(a, "P") == pp, "names still mean the printed keys after the swap");
+    CHECK(app_swap(a, posof(a, "O"), posof(a, "P")) && !memcmp(mock_km(0, 0) + po * 4, o0, 4), "swap again = back to normal");
+    CHECK(!app_swap(a, po, po), "swap with itself rejected");
+    CHECK(app_swap(a, po, pp), "swap O <-> P (keep for reset test)");
+    { uint8_t t[4]; app_parse_target(a, "Intl1", t);
+      CHECK(app_remap(a, sl, t, 0) && mock_km(0, 0)[sl * 4 + 2] == 0x87, "ABNT2: printed '/' key sends Intl1"); }
+    { int fnp = -1; for (int i = 0; i < RY_POS; i++) if (mock_km(0, 0)[i * 4] == 10 && mock_km(0, 0)[i * 4 + 1] == 1) fnp = i;
+      uint8_t t[4] = { 0, 0, 0x04, 0 };
+      CHECK(fnp >= 0 && !app_remap(a, fnp, t, 0), "remapping the only Fn key is refused");
+      CHECK(mock_km(0, 0)[fnp * 4] == 10, "Fn untouched"); }
+    CHECK(app_list_remaps(a) == 4, "remaps listed: Caps, O, P, Slash");
+    { int sel[RY_POS]; app_parse_keys(a, "all", sel);
+      CHECK(app_reset_keys(a, sel) == 4, "reset all -> 4 keys rewritten");
+      CHECK(!memcmp(mock_km(0, 0), X98HE_MATRIX, 512), "layer equals the factory layout again");
+      CHECK(app_list_remaps(a) == 0, "no remaps left"); }
 
     puts("[unknown model]");
     app_close(a); mock_device_id = 3999;

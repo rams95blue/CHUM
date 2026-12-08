@@ -4,7 +4,7 @@
 #include <string.h>
 #include "app.h"
 
-#define VERSION "1.2.0"
+#define VERSION "1.3.0"
 
 static void out(void *ctx, const char *line) { (void)ctx; puts(line); fflush(stdout); }
 
@@ -17,6 +17,7 @@ static void usage(void) {
 "  chum-cli list                         list the keyboard's USB HID channels (sends nothing)\n"
 "  chum-cli info                         model id, firmware, polling, lighting, options\n"
 "  chum-cli keys                         key positions of the current profile\n"
+"  chum-cli remaps                       list keys that no longer type their printed legend\n"
 "  chum-cli mag [--keys SPEC]            magnetic switch settings per key\n"
 "  chum-cli backup FILE                  save everything readable to a text file\n"
 "  chum-cli privacy [--seconds N] [--show]   listen to the vendor channels while you type\n"
@@ -33,13 +34,21 @@ static void usage(void) {
 "  chum-cli light MODE [--bright 0-4] [--speed 0-4] [--color RRGGBB|rainbow] [--option N]\n"
 "  chum-cli os win|mac                   Fn-row / modifier OS mode\n"
 "  chum-cli wasd-swap on|off             swap WASD and arrow keys\n"
-"  chum-cli remap KEY TARGET [--layer 1-4]   TARGET: key name, combo like LCtrl+C, or 'disable'\n"
+"\nKey remapping (active profile; KEY = the key as PRINTED, even if it was remapped before):\n"
+"  chum-cli remap KEY TARGET [--force]   TARGET: key name, combo like LCtrl+C, 0x87, Fn or 'disable'\n"
+"  chum-cli swap KEY1 KEY2               swap what two keys type, e.g.  swap O P\n"
+"  chum-cli reset-keys SPEC              put keys back to the default layout (all = every key)\n"
+"  chum-cli abnt2 [--altgr]              ANSI board + Windows 'Portuguese (Brazil ABNT2)': makes the\n"
+"                                        printed '/' key type '/ ?' (sends Intl1 0x87; --altgr sends\n"
+"                                        RAlt+Q instead, which always works but has no '?')\n"
+"\n"
 "  chum-cli restore FILE [--all-son]     write a backup back to the keyboard\n"
 "  chum-cli privacy --stream-off         turn the analog key-travel stream off\n"
 "  chum-cli factory-reset --confirm-reset\n"
 "\n"
 "Options: --apply  --verbose  --pid XXXX  --no-backup  --backup-dir DIR\n"
 "Key SPEC: all (default) | WASD | comma list of names (W,A,S,D,Space,LShift) | pos:N\n"
+"ABNT2 names: Intl1 (= ABNT2Slash, the '/ ?' key) and NonUSBackslash (= ABNT2Backslash, the '\\ |' key)\n"
 "Light modes: Off Static Breath Neon Wave Ripple Raindrop Snake Reactive Converge SineWave Kaleidoscope\n"
 "             LineWave Laser CircleWave Dazzle RainDown Meteor ReactiveOff Train Fireworks (or 0-25)\n");
 }
@@ -51,24 +60,6 @@ static const char *opt(int argc, char **argv, const char *name) {
 static int flag(int argc, char **argv, const char *name) {
     for (int i = 1; i < argc; i++) if (!strcmp(argv[i], name)) return 1;
     return 0;
-}
-
-static int parse_target(const char *s, uint8_t cfg[4]) {
-    memset(cfg, 0, 4);
-    if (!strcmp(s, "disable")) return 1;
-    char tmp[128]; snprintf(tmp, sizeof tmp, "%s", s);
-    int key = 0;
-    for (char *t = strtok(tmp, "+"); t; t = strtok(NULL, "+")) {
-        int u = hid_usage_from_name(t);
-        if (u < 0) { printf("Unknown key '%s'\n", t); return 0; }
-        if (u >= 0xE0 && u <= 0xE7) cfg[1] |= (uint8_t)(1 << (u - 0xE0));
-        else { if (key) { printf("Only one non-modifier key per combo.\n"); return 0; } key = u; }
-    }
-    if (!key && cfg[1]) {               /* modifier alone: send it as the key itself */
-        for (int b = 0; b < 8; b++) if (cfg[1] == (1 << b)) { key = 0xE0 + b; cfg[1] = 0; }
-    }
-    cfg[2] = (uint8_t)key;
-    return 1;
 }
 
 int main(int argc, char **argv) {
@@ -90,7 +81,7 @@ int main(int argc, char **argv) {
 
     if (!app_open(a, pid)) return 2;
     int rc = 0;
-    if (a->ry.dry_run && strcmp(cmd, "info") && strcmp(cmd, "keys") && strcmp(cmd, "mag") && strcmp(cmd, "backup") &&
+    if (a->ry.dry_run && strcmp(cmd, "info") && strcmp(cmd, "keys") && strcmp(cmd, "mag") && strcmp(cmd, "backup") && strcmp(cmd, "remaps") &&
         !(strcmp(cmd, "privacy") == 0 && !flag(argc, argv, "--stream-off")))
         puts("DRY RUN - nothing will be written. Add --apply to really change the keyboard.");
     if (!a->ry.model->known && !a->ry.dry_run && strcmp(cmd, "backup") && strcmp(cmd, "privacy")) {
@@ -101,7 +92,18 @@ int main(int argc, char **argv) {
     if (!strcmp(cmd, "info")) rc = !app_info(a);
     else if (!strcmp(cmd, "keys")) {
         if (!app_load_base(a)) rc = 1;
-        else { char nm[32]; for (int i = 0; i < RY_POS; i++) { app_pos_name(a, i, nm, sizeof nm); if (nm[0]) printf("pos %3d  %s\n", i, nm); } }
+        else {
+            uint8_t km[RY_POS * 4]; int live = app_read_layer(a, km);
+            char nm[32], act[48], an[48];
+            for (int i = 0; i < RY_POS; i++) {
+                app_pos_name(a, i, nm, sizeof nm); if (!nm[0]) continue;
+                app_action_name(km + i * 4, act, sizeof act);
+                const uint8_t *nmx = app_names_matrix(a);
+                if (live && nmx && memcmp(km + i * 4, nmx + i * 4, 4)) printf("pos %3d  %-14s -> types %s\n", i, nm, act);
+                else printf("pos %3d  %s\n", i, nm);
+                (void)an;
+            }
+        }
     }
     else if (!strcmp(cmd, "mag")) rc = !app_show_mag(a, keys);
     else if (!strcmp(cmd, "backup")) { if (argc < 3) { usage(); rc = 1; } else rc = !app_backup(a, argv[2]); }
@@ -165,20 +167,34 @@ int main(int argc, char **argv) {
         if (o[4] > 5) o[4] = 0;
         rc = app_before_write(a) ? !ry_set_kboption(&a->ry, o) : 1;
     }
-    else if (!strcmp(cmd, "remap")) {
-        if (argc < 4) { usage(); rc = 1; goto done; }
+    else if (!strcmp(cmd, "remap") || !strcmp(cmd, "swap") || !strcmp(cmd, "abnt2")) {
+        int want = !strcmp(cmd, "abnt2") ? 2 : 4;
+        if (argc < want) { usage(); rc = 1; goto done; }
         if (!app_gate(a, CAP_KEYMAP)) { rc = 1; goto done; }
-        int sel[RY_POS], n = app_parse_keys(a, argv[2], sel);
-        if (n != 1) { puts("Pick exactly one key to remap."); rc = 1; goto done; }
-        uint8_t cfg[4];
-        if (!parse_target(argv[3], cfg)) { rc = 1; goto done; }
-        const char *ls = opt(argc, argv, "--layer");
-        int layer = ls ? atoi(ls) - 1 : ry_get_profile(&a->ry);
-        if (layer < 0 || layer >= RY_LAYERS) layer = 0;
-        int pos = 0; for (int i = 0; i < RY_POS; i++) if (sel[i]) pos = i;
-        if (!app_before_write(a)) { rc = 1; goto done; }
-        printf("Remap pos %d (%s) on layer %d -> [%02X %02X %02X %02X]\n", pos, argv[2], layer + 1, cfg[0], cfg[1], cfg[2], cfg[3]);
-        rc = !ry_set_key_simple(&a->ry, layer, 0, pos, cfg);
+        int sel[RY_POS], pos[2], np = 0;
+        const char *k1 = !strcmp(cmd, "abnt2") ? "Slash" : argv[2];
+        for (int t = 0; t < (!strcmp(cmd, "swap") ? 2 : 1); t++) {
+            int n = app_parse_keys(a, t ? argv[3] : k1, sel);
+            if (n != 1) { printf("'%s' must name exactly one key.\n", t ? argv[3] : k1); rc = 1; goto done; }
+            for (int i = 0; i < RY_POS; i++) if (sel[i]) pos[np++] = i;
+        }
+        if (!strcmp(cmd, "swap")) rc = !app_swap(a, pos[0], pos[1]);
+        else {
+            uint8_t cfg[4];
+            const char *tgt = !strcmp(cmd, "abnt2") ? (flag(argc, argv, "--altgr") ? "RAlt+Q" : "Intl1") : argv[3];
+            if (!app_parse_target(a, tgt, cfg)) { rc = 1; goto done; }
+            rc = !app_remap(a, pos[0], cfg, flag(argc, argv, "--force"));
+            if (!rc && !strcmp(cmd, "abnt2"))
+                puts("Note: with ABNT2 the printed '/' key used to type ';' - after this, ';' and ':' need another key\n"
+                     "      (e.g.  chum-cli remap ScrollLock Slash --apply  puts ';' on Scroll Lock).\n"
+                     "      If the key goes dead, this firmware ignores Intl1: run  chum-cli abnt2 --altgr --apply");
+        }
+    }
+    else if (!strcmp(cmd, "remaps")) rc = app_list_remaps(a) < 0;
+    else if (!strcmp(cmd, "reset-keys")) {
+        int sel[RY_POS];
+        if (app_parse_keys(a, argc > 2 ? argv[2] : "all", sel) <= 0) { rc = 1; goto done; }
+        rc = !app_reset_keys(a, sel);
     }
     else if (!strcmp(cmd, "privacy")) {
         if (flag(argc, argv, "--stream-off")) {

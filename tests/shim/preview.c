@@ -6,7 +6,6 @@
 
 #define WinMain gui_WinMain
 #include "../../src/gui.c"
-#include "../../src/x98he_matrix.h"
 
 struct shim_wnd { int id, x, y, w, h, enabled; char cls[32]; LONG_PTR user; char *text; HWND parent; HDC surf; HBITMAP sb; };
 static struct shim_wnd WN[160]; static int NW;
@@ -88,6 +87,14 @@ BOOL CreateDirectoryA(LPCSTR p, void *s) { (void)p; (void)s; return 1; }
 HMODULE LoadLibraryA(LPCSTR n) { (void)n; return NULL; }
 void *GetProcAddress(HMODULE m, LPCSTR n) { (void)m; (void)n; return NULL; }
 const void *chum_music_wav(size_t *len) { *len = 0; return NULL; }
+HMENU CreatePopupMenu(void) { return NULL; }
+BOOL AppendMenuA(HMENU m, UINT f, UINT_PTR id, LPCSTR s) { (void)m; (void)f; (void)id; (void)s; return 1; }
+BOOL TrackPopupMenu(HMENU m, UINT f, int x, int y, int r, HWND h, const RECT *rc) { (void)m; (void)f; (void)x; (void)y; (void)r; (void)h; (void)rc; return 0; }
+BOOL DestroyMenu(HMENU m) { (void)m; return 1; }
+BOOL ClientToScreen(HWND h, POINT *p) { (void)h; (void)p; return 1; }
+BOOL GetWindowRect(HWND h, RECT *r) { r->left = h->x; r->top = h->y; r->right = h->x + h->w; r->bottom = h->y + h->h; return 1; }
+HWND SetFocus(HWND h) { return h; }
+BOOL SetForegroundWindow(HWND h) { (void)h; return 1; }
 
 /* ---- composite one frame of the whole window */
 static void frame_out(const char *path) {
@@ -167,6 +174,33 @@ int main(int argc, char **argv) {
     g_busy = 1; g_feed = 2; tick(40); g_gl_left = 0; g_gl_next = 999;
     snprintf(p, sizeof p, "%s_03_blood.ppm", out); frame_out(p);
     main_proc(g_mainw, WM_APP_DONE, 0, 0); tick(120);
+
+    /* 3b: remaps on the X98HE: O<->P swapped, ABNT2 '/' fix, Caps as LCtrl; swap mode armed on Q */
+    { uint8_t m[512]; memcpy(m, X98HE_MATRIX, 512);
+      int po = -1, pp = -1, ps = -1, pc = -1, pq = -1;
+      for (int i = 0; i < 128; i++) { int u = m[i * 4 + 2]; if (m[i * 4]) continue;
+          if (u == 0x12) po = i; if (u == 0x13) pp = i; if (u == 0x38) ps = i; if (u == 0x39) pc = i; if (u == 0x14) pq = i; }
+      m[po * 4 + 2] = 0x13; m[pp * 4 + 2] = 0x12; m[ps * 4 + 2] = 0x87; m[pc * 4 + 2] = 0xE0;
+      push_state(1, 2964, "Attack Shark X98HE", m);
+      g_swap_from = pq; g_anim = 0;
+      for (int i = 0; i < key_count(); i++) *key_sel(i) = 0;
+      tick(30); g_gl_left = 0; g_gl_next = 999;
+      snprintf(p, sizeof p, "%s_03b_remaps.ppm", out); frame_out(p);
+      g_swap_from = -1;
+      /* the remap prompt */
+      snprintf(g_ask_title, sizeof g_ask_title, "REMAP  Slash  (pos %d)  -  now types Intl1", ps); g_ask_err[0] = 0;
+      HWND d = mkw("ChumAsk", 0, 0, 480, 176, NULL, 0);
+      HWND e = mkw("EDIT", 16, 54, 448, 24, d, ID_ASK_EDIT); SetWindowTextA(e, "Intl1");
+      HWND b1 = mkw("BUTTON", 254, 140, 100, 26, d, ID_ASK_OK), b2 = mkw("BUTTON", 364, 140, 100, 26, d, ID_ASK_CANCEL);
+      HDC save = g_screen; g_screen = CreateCompatibleDC(NULL); SelectObject(g_screen, CreateCompatibleBitmap(NULL, 480, 176));
+      struct shim_wnd *keep = g_mainw; g_mainw = d; PAINTSTRUCT ps_;
+      ask_proc(d, WM_PAINT, 0, 0);
+      { HDC dc = BeginPaint(e, &ps_); RECT r = { 0, 0, e->w, e->h }; FillRect(dc, &r, (HBRUSH)ask_proc(d, WM_CTLCOLOREDIT, (WPARAM)dc, 0));
+        SelectObject(dc, g_fontb); TextOutA(dc, 4, 4, e->text, (int)strlen(e->text)); EndPaint(e, &ps_); }
+      HWND bs[2] = { b1, b2 };
+      for (int i = 0; i < 2; i++) { HDC dc = BeginPaint(bs[i], &ps_); DRAWITEMSTRUCT di; memset(&di, 0, sizeof di); di.CtlID = (UINT)bs[i]->id; di.hwndItem = bs[i]; di.hDC = dc; di.rcItem.right = bs[i]->w; di.rcItem.bottom = bs[i]->h; draw_button(&di); EndPaint(bs[i], &ps_); }
+      snprintf(p, sizeof p, "%s_03c_prompt.ppm", out); shim_save_ppm(g_screen, p);
+      g_screen = save; g_mainw = keep; }
 
     /* 4: other boards: art generated from the part number */
     uint8_t m75[512]; memcpy(m75, X98HE_MATRIX, 512); strip(m75, 0x53, 0x63);

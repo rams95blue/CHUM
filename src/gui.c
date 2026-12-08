@@ -16,6 +16,7 @@
 #include "app.h"
 #include "kbart_map.h"
 #include "help_text.h"
+#include "x98he_matrix.h"
 
 const void *chum_music_wav(size_t *len);
 
@@ -60,7 +61,7 @@ enum {
     ID_LMODE, ID_BRIGHT, ID_SPEED, ID_SPECTRUM, ID_COLOR, ID_TRANSMIT,
     ID_SNIFF, ID_KILL, ID_BACKUP, ID_RESTORE, ID_DRY, ID_LOG,
     ID_SEL_ALL, ID_SEL_WASD, ID_SEL_NONE, ID_SEL_INV, ID_MAP,
-    ID_HELP, ID_MUSIC, ID_MIN, ID_CLOSE
+    ID_HELP, ID_MUSIC, ID_MIN, ID_CLOSE, ID_ASK_OK, ID_ASK_CANCEL, ID_ASK_EDIT
 };
 #define WM_APP_MUSIC (WM_APP + 5)
 #define WM_APP_LOG   (WM_APP + 1)
@@ -139,7 +140,7 @@ static const char *help_for(int id) {
     case ID_SEL_WASD: return "WASD: select W, A, S, D - the usual keys to give rapid trigger in shooters.";
     case ID_SEL_NONE: return "NONE: clear the selection. With nothing selected, INJECT applies to all keys.";
     case ID_SEL_INV:  return "INVERT: flip the selection (selected keys become unselected and vice versa).";
-    case ID_MAP:      return "KEY MAP: click keys to select/unselect them, right-click to select only that key. Bars = actuation depth, RT tag = rapid trigger on.";
+    case ID_MAP:      return "KEY MAP: click to select keys. RIGHT-CLICK a key: remap / swap / ABNT2 / reset / undo. Bars = actuation depth, RT = rapid trigger, amber tag = remapped.";
     case ID_HELP:     return "README.NFO: full guide to every feature, plus what CHUM does and does not do.";
     case ID_MUSIC:    return "MUSIC: on by default at 25% volume. Toggles the built-in chiptune (synthesised in code at startup, no files, no network).";
     case ID_MIN:      return "Minimise CHUM.";
@@ -170,11 +171,15 @@ static void append_log(const char *s) {
 }
 
 /* ------------------------------------------------------------------ jobs */
-typedef enum { J_CONNECT, J_INJECT, J_READ, J_TRANSMIT, J_SNIFF, J_KILL, J_BACKUP, J_RESTORE, J_DISCONNECT } jobkind;
+typedef enum { J_CONNECT, J_INJECT, J_READ, J_TRANSMIT, J_SNIFF, J_KILL, J_BACKUP, J_RESTORE, J_DISCONNECT, J_KEYMAP } jobkind;
+enum { KM_REMAP = 9001, KM_SWAP, KM_DISABLE, KM_RESET1, KM_RESETALL, KM_LIST, KM_UNDO,
+       KM_ABNT_SLASH, KM_ABNT_ALTGR, KM_ABNT_BSL, KM_ABNT_SEMI, KM_QUICK_ABNT2 };
+typedef struct { int pos; uint8_t cfg[4]; } kslot;
 static int is_write_job(int k) { return k == J_INJECT || k == J_TRANSMIT || k == J_KILL || k == J_RESTORE; }
 enum { D_ACT = 1, D_REL = 2, D_RT = 4, D_RTP = 8, D_RTR = 16, D_RATE = 32 };
 typedef struct {
     jobkind k; int dry; int dirty;
+    int kop, p1, p2, force; uint8_t cfg[4]; int nslot; kslot slot[RY_POS];   /* keymap jobs */
     double act, rel, rtp, rtr; int rt, rate; char keys[2048];
     ry_led led; char path[MAX_PATH];
 } job;
@@ -234,6 +239,20 @@ static DWORD WINAPI worker(LPVOID p) {
         LOG("line cut. USB channel closed - the keyboard keeps whatever it has stored.");
         refresh = 0; break;
     case J_RESTORE: app_restore(&A, j->path, 0); break;
+    case J_KEYMAP: {
+        int sel[RY_POS];
+        switch (j->kop) {
+        case KM_SWAP:     app_swap(&A, j->p1, j->p2); break;
+        case KM_RESET1:   memset(sel, 0, sizeof sel); sel[j->p1] = 1; app_reset_keys(&A, sel); break;
+        case KM_RESETALL: for (int i = 0; i < RY_POS; i++) sel[i] = 1; app_reset_keys(&A, sel); break;
+        case KM_LIST:     LOG("remaps on the active profile:"); app_list_remaps(&A); refresh = 0; break;
+        case KM_UNDO:
+            LOG("undo: putting %d key(s) back ...", j->nslot);
+            for (int i = 0; i < j->nslot; i++) app_remap(&A, j->slot[i].pos, j->slot[i].cfg, 1);
+            break;
+        default:          app_remap(&A, j->p1, j->cfg, j->force); break;
+        }
+        break; }
     }
     dev_state *s = (dev_state *)calloc(1, sizeof *s);
     if (s) { if (A.have_device && refresh) read_state(s); else { *s = g_state; s->ok = A.have_device; } }
@@ -251,7 +270,7 @@ static void start_job(job *j) {
     j->dry = g_dry;
     enable_all(FALSE);
     snprintf(g_status, sizeof g_status, "WORKING");
-    if (is_write_job(j->k)) g_feed = j->dry ? 1 : 2;
+    if (is_write_job(j->k) || (j->k == J_KEYMAP && j->kop != KM_LIST)) g_feed = j->dry ? 1 : 2;
     HANDLE h = CreateThread(NULL, 0, worker, j, 0, NULL);
     if (h) CloseHandle(h); else { InterlockedExchange(&g_busy, 0); enable_all(TRUE); free(j); }
 }
@@ -605,7 +624,7 @@ static void paint_header(HDC dc, RECT cr) {
 
 /* ------------------------------------------------------------------ INFO line + sine scroller */
 static const char SCROLL[] =
-    "      CHUM v1.2 ... a little bait for the shark tank ... magnetic switch trainer for RY5088 keyboards ... "
+    "      CHUM v1.3 ... right-click a key to remap or swap it ... a little bait for the shark tank ... magnetic switch trainer for RY5088 keyboards ... "
     "rapid trigger  *  actuation  *  release  *  dead zones  *  8 kHz polling  *  lighting  *  backups ... "
     "no telemetry, no installer, no updater, no autostart, no firmware flashing ... "
     "everything is read first, backed up, then written and verified ... "
@@ -646,12 +665,39 @@ static const char *hid_label(int hid, char *buf, size_t n) {
     if (s) snprintf(buf, n, "%s", s); else snprintf(buf, n, "0x%02X", hid);
     return buf;
 }
+/* the X98HE art is a drawing of PRINTED legends, so hotspots map through the factory layout, never through the live
+ * one - after "swap O P" the drawn O must still be the physical O key. */
 static void map_hotpos(void) {
     for (int i = 0; i < KBART_NHOT; i++) {
         g_hotpos[i] = -1;
-        if (!g_state.base_ok) continue;
-        for (int p = 0; p < RY_POS; p++) if (pos_hid(g_state.base + p * 4) == KBART_HOT[i].hid) { g_hotpos[i] = p; break; }
+        for (int p = 0; p < RY_POS; p++) if (pos_hid(X98HE_MATRIX + p * 4) == KBART_HOT[i].hid) { g_hotpos[i] = p; break; }
     }
+}
+/* ---- remap state */
+static int g_swap_from = -1;                    /* matrix position waiting for its swap partner */
+static kslot g_undo[RY_POS]; static int g_nundo = 0; static char g_undo_what[96];
+static const uint8_t *def_matrix(void) {
+    if (!g_state.ok) return NULL;
+    if (g_state.id == 2964) return X98HE_MATRIX;
+    return A.ry.model ? A.ry.model->default_matrix : NULL;
+}
+static int is_remapped(int p) {
+    const uint8_t *d = def_matrix();
+    return d && p >= 0 && g_state.base_ok && memcmp(g_state.base + p * 4, d + p * 4, 4) != 0;
+}
+static int count_remaps(void) { int n = 0; for (int p = 0; p < RY_POS; p++) n += is_remapped(p); return n; }
+static int count_fn_live(void) { int n = 0; for (int p = 0; p < RY_POS; p++) n += g_state.base[p * 4] == 10 && g_state.base[p * 4 + 1] == 1; return n; }
+/* printed name of a matrix position: factory layout if known, else what it types now */
+static const char *phys_name(int p, char *b, size_t n) {
+    const uint8_t *d = def_matrix();
+    char t[48];
+    if (d) return hid_label(pos_hid(d + p * 4), b, n);
+    app_action_name(g_state.base + p * 4, t, sizeof t); snprintf(b, n, "%s", t); return b;
+}
+static int find_phys(int hid) {     /* position whose printed legend is hid */
+    const uint8_t *d = def_matrix();
+    for (int p = 0; p < RY_POS; p++) if (pos_hid((d ? d : g_state.base) + p * 4) == hid) return p;
+    return -1;
 }
 /* grid mode geometry: matrix is column-major, 6 rows per column */
 static RECT grid_cell(int pos) {
@@ -681,9 +727,16 @@ static void describe_key(int k, char *out, size_t n) {
     int p = key_pos(k);
     if (!g_state.ok || p < 0 || !g_state.have_mag) { snprintf(out, n, "KEY %s  -  link the keyboard to see its switch settings.", nm); return; }
     const ry_mag *m = &g_state.mag; double st = g_state.step ? g_state.step : 100;
-    snprintf(out, n, "KEY %s  pos %d  ::  ACT %.2fmm  REL %.2fmm  ::  RT %s %.2f/%.2f  ::  DZ %.2f  ::  %s",
-             nm, p, m->act[p] / st, m->rel[p] / st, (m->mode[p] & 0x80) ? "ON" : "off", m->rtp[p] / st, m->rtr[p] / st, m->dz[p] / st,
-             *key_sel(k) ? "SELECTED" : "click to select");
+    char rm[72] = "", an[48], pn[24];
+    if (is_remapped(p)) { app_action_name(g_state.base + p * 4, an, sizeof an); snprintf(rm, sizeof rm, "  ->  TYPES %s", an); }
+    if (g_swap_from >= 0) {
+        snprintf(out, n, "SWAP MODE: click the key that trades places with %s  (right-click or click it again = cancel)  ::  under cursor: %s",
+                 phys_name(g_swap_from, pn, sizeof pn), nm);
+        return;
+    }
+    snprintf(out, n, "KEY %s%s  pos %d  ::  ACT %.2fmm  REL %.2fmm  ::  RT %s %.2f/%.2f  ::  DZ %.2f  ::  %s",
+             nm, rm, p, m->act[p] / st, m->rel[p] / st, (m->mode[p] & 0x80) ? "ON" : "off", m->rtp[p] / st, m->rtr[p] / st, m->dz[p] / st,
+             *key_sel(k) ? "SELECTED  ::  right-click = remap menu" : "click = select  ::  right-click = remap menu");
 }
 
 static void build_keyspec(char *out, size_t n) {
@@ -900,6 +953,21 @@ static void paint_map(HDC dc, RECT r) {
                 DrawTextA(dc, "RT", -1, &tg, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
             }
         }
+        if (p >= 0 && is_remapped(p)) {          /* amber tag: what the key types now */
+            char an[48]; wchar_t wt[56]; app_action_name(g_state.base + p * 4, an, sizeof an);
+            if (!strcmp(an, "Intl1")) snprintf(an, sizeof an, "/?");
+            else if (!strcmp(an, "NonUSBackslash")) snprintf(an, sizeof an, "\\|");
+            else if (!strcmp(an, "disabled")) snprintf(an, sizeof an, "OFF");
+            wt[0] = 0x2192; { int q = 0; for (; an[q] && q < 54; q++) wt[q + 1] = (unsigned char)an[q]; wt[q + 1] = 0; }
+            RECT tg = { kr.left + S(2), kr.bottom - S(17), kr.right - S(2), kr.bottom - S(6) };
+            fill(dc, tg, RGB(255, 186, 40));
+            SelectObject(dc, g_fontsm); SetTextColor(dc, RGB(20, 8, 0)); SetBkMode(dc, TRANSPARENT);
+            DrawTextW(dc, wt, -1, &tg, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
+        }
+        if (p >= 0 && p == g_swap_from) {        /* swap source: pulsing amber double frame */
+            RECT g = kr; COLORREF c = (g_anim / 4) % 2 ? RGB(255, 186, 40) : C_HOT;
+            InflateRect(&g, 2, 2); frame(dc, g, c); InflateRect(&g, 2, 2); frame(dc, g, c);
+        }
         if (sel) { frame(dc, kr, cycle(k * 7)); RECT g = kr; InflateRect(&g, -1, -1); frame(dc, g, C_CYAN); InflateRect(&g, 3, 3); frame(dc, g, mix(C_VOID, C_ACCENT, 0.6)); }
         if (hov) { RECT g = kr; InflateRect(&g, 2, 2); frame(dc, g, C_HOT); }
     }
@@ -918,6 +986,8 @@ static int map_hit(int x, int y) {
     return -1;
 }
 
+static void key_menu(int k, POINT spt);
+static void start_keymap(int kop, int p1, int p2, const uint8_t *cfg, int force);
 static LRESULT CALLBACK map_proc(HWND h, UINT m, WPARAM w, LPARAM l) {
     switch (m) {
     case WM_PAINT: {
@@ -939,9 +1009,26 @@ static LRESULT CALLBACK map_proc(HWND h, UINT m, WPARAM w, LPARAM l) {
     case WM_MOUSELEAVE: g_hovkey = -1; InvalidateRect(h, NULL, FALSE); return 0;
     case WM_LBUTTONDOWN: case WM_RBUTTONDOWN: {
         int k = map_hit(GET_X_LPARAM(l), GET_Y_LPARAM(l));
+        if (g_swap_from >= 0) {                  /* second click of a swap */
+            int p = k >= 0 ? key_pos(k) : -1, from = g_swap_from;
+            g_swap_from = -1;
+            if (m == WM_LBUTTONDOWN && p >= 0 && p != from) start_keymap(KM_SWAP, from, p, NULL, 0);
+            else append_log("swap cancelled.");
+            if (k >= 0) describe_key(k, g_info, sizeof g_info);
+            InvalidateRect(h, NULL, FALSE); PostMessageA(g_main, WM_APP_HOVER, 1, 0);
+            return 0;
+        }
         if (k < 0) return 0;
-        if (m == WM_RBUTTONDOWN) { for (int i = 0; i < key_count(); i++) *key_sel(i) = 0; *key_sel(k) = 1; }
-        else *key_sel(k) = !*key_sel(k);
+        if (m == WM_RBUTTONDOWN) {
+            for (int i = 0; i < key_count(); i++) *key_sel(i) = 0;
+            *key_sel(k) = 1;
+            describe_key(k, g_info, sizeof g_info);
+            InvalidateRect(h, NULL, FALSE); PostMessageA(g_main, WM_APP_HOVER, 1, 0);
+            POINT pt = { GET_X_LPARAM(l), GET_Y_LPARAM(l) }; ClientToScreen(h, &pt);
+            key_menu(k, pt);
+            return 0;
+        }
+        *key_sel(k) = !*key_sel(k);
         describe_key(k, g_info, sizeof g_info);
         InvalidateRect(h, NULL, FALSE); PostMessageA(g_main, WM_APP_HOVER, 1, 0);
         return 0; }
@@ -976,6 +1063,8 @@ static void button_text(int id, char *b, size_t n) {
     case ID_MUSIC:    b[0] = 0; break;   /* drawn as a wide glyph below */
     case ID_MIN:      snprintf(b, n, "_"); break;
     case ID_CLOSE:    snprintf(b, n, "X"); break;
+    case ID_ASK_OK:   snprintf(b, n, g_dry ? "SIMULATE" : "WRITE"); break;
+    case ID_ASK_CANCEL: snprintf(b, n, "CANCEL"); break;
     default: b[0] = 0;
     }
 }
@@ -1150,6 +1239,169 @@ static DWORD WINAPI music_thread(LPVOID p) {
 
 static void show_nfo(void);
 
+
+/* ------------------------------------------------------------------ remap: target prompt (small modal window) */
+static char g_ask_title[96], g_ask_err[96], g_ask_buf[64];
+static volatile int g_ask_done, g_ask_ok;
+static HWND g_ask_edit; static WNDPROC g_ask_editproc;
+static LRESULT CALLBACK ask_edit_proc(HWND h, UINT m, WPARAM w, LPARAM l) {
+    if (m == WM_KEYDOWN && (w == VK_RETURN || w == VK_ESCAPE)) {
+        if (w == VK_RETURN) { GetWindowTextA(h, g_ask_buf, sizeof g_ask_buf); g_ask_ok = 1; }
+        g_ask_done = 1; return 0;
+    }
+    if (m == WM_CHAR && (w == '\r' || w == 27)) return 0;   /* no beep */
+    return CallWindowProcA(g_ask_editproc, h, m, w, l);
+}
+static LRESULT CALLBACK ask_proc(HWND h, UINT m, WPARAM w, LPARAM l) {
+    switch (m) {
+    case WM_PAINT: {
+        PAINTSTRUCT ps; HDC dc = BeginPaint(h, &ps); RECT r; GetClientRect(h, &r);
+        fill(dc, r, C_PANEL); frame(dc, r, C_ACCENT); RECT i = r; InflateRect(&i, -S(3), -S(3)); frame(dc, i, C_BORDER2);
+        RECT tb = { 0, 0, r.right, S(26) }; vgrad(dc, tb, mix(C_VOID, C_ACCENT, 0.35), C_PANEL);
+        textA(dc, 14, 6, g_ask_title, C_ICE, g_fontb);
+        textA(dc, 16, 34, "type what this key should send, then ENTER:", C_TEXT, g_font);
+        textA(dc, 16, 88, "P   LCtrl+C   Esc   Intl1 (ABNT2 / ?)   NonUSBackslash (ABNT2 \\ |)", C_DIM, g_fontsm);
+        textA(dc, 16, 102, "Fn   disable   0x87 (raw HID usage)   RAlt+Q (AltGr+Q)", C_DIM, g_fontsm);
+        if (g_ask_err[0]) textA(dc, 16, 122, g_ask_err, RGB(255, 96, 96), g_fontsm);
+        else if (g_dry) textA(dc, 16, 122, "DRY RUN is on - this will only be simulated", C_CYAN, g_fontsm);
+        EndPaint(h, &ps); return 0; }
+    case WM_ERASEBKGND: return 1;
+    case WM_NCHITTEST: { LRESULT r = DefWindowProcA(h, m, w, l); return r == HTCLIENT ? HTCAPTION : r; }
+    case WM_CTLCOLOREDIT: { HDC dc = (HDC)w; SetTextColor(dc, C_CYAN); SetBkColor(dc, C_DEEP); SetDCBrushColor(dc, C_DEEP); return (LRESULT)GetStockObject(DC_BRUSH); }
+    case WM_DRAWITEM: draw_button((DRAWITEMSTRUCT *)l); return TRUE;
+    case WM_COMMAND:
+        if (LOWORD(w) == ID_ASK_OK) { GetWindowTextA(g_ask_edit, g_ask_buf, sizeof g_ask_buf); g_ask_ok = 1; g_ask_done = 1; }
+        else if (LOWORD(w) == ID_ASK_CANCEL) g_ask_done = 1;
+        return 0;
+    case WM_CLOSE: g_ask_done = 1; return 0;
+    }
+    return DefWindowProcA(h, m, w, l);
+}
+/* returns 1 with the text in buf (pre-filled with buf's current contents) */
+static int ask_target(char *buf, size_t n) {
+    RECT mr; GetWindowRect(g_main, &mr);
+    int w = S(480), hh = S(176), x = (mr.left + mr.right - w) / 2, y = mr.top + S(170);
+    HWND d = CreateWindowExA(0, "ChumAsk", "CHUM remap", WS_POPUP | WS_VISIBLE, x, y, w, hh, g_main, NULL, g_inst, NULL);
+    if (!d) return 0;
+    g_ask_edit = CreateWindowExA(0, "EDIT", buf, WS_CHILD | WS_VISIBLE | ES_AUTOHSCROLL, S(16), S(54), S(448), S(24), d, (HMENU)(INT_PTR)ID_ASK_EDIT, g_inst, NULL);
+    SendMessageA(g_ask_edit, WM_SETFONT, (WPARAM)g_fontb, TRUE);
+    SendMessageA(g_ask_edit, EM_SETSEL, 0, -1);
+    g_ask_editproc = (WNDPROC)SetWindowLongPtrA(g_ask_edit, GWLP_WNDPROC, (LONG_PTR)ask_edit_proc);
+    CreateWindowA("BUTTON", "", WS_CHILD | WS_VISIBLE | BS_OWNERDRAW, S(254), S(140), S(100), S(26), d, (HMENU)(INT_PTR)ID_ASK_OK, g_inst, NULL);
+    CreateWindowA("BUTTON", "", WS_CHILD | WS_VISIBLE | BS_OWNERDRAW, S(364), S(140), S(100), S(26), d, (HMENU)(INT_PTR)ID_ASK_CANCEL, g_inst, NULL);
+    EnableWindow(g_main, FALSE);
+    SetFocus(g_ask_edit);
+    g_ask_done = 0; g_ask_ok = 0;
+    MSG msg; int quit = 0;
+    while (!g_ask_done) {
+        int r = GetMessageA(&msg, NULL, 0, 0);
+        if (r <= 0) { quit = 1; break; }
+        TranslateMessage(&msg); DispatchMessageA(&msg);
+    }
+    EnableWindow(g_main, TRUE); SetForegroundWindow(g_main);
+    DestroyWindow(d);
+    if (quit) { PostQuitMessage(0); return 0; }
+    if (g_ask_ok) snprintf(buf, n, "%s", g_ask_buf);
+    return g_ask_ok;
+}
+
+/* ------------------------------------------------------------------ remap: jobs, undo, right-click menu */
+static void start_keymap(int kop, int p1, int p2, const uint8_t *cfg, int force) {
+    if (g_busy || !g_state.ok) return;
+    job *j = (job *)calloc(1, sizeof *j); if (!j) return;
+    j->k = J_KEYMAP; j->kop = kop; j->p1 = p1; j->p2 = p2; j->force = force;
+    if (cfg) memcpy(j->cfg, cfg, 4);
+    if (kop == KM_UNDO) {
+        memcpy(j->slot, g_undo, sizeof(kslot) * (size_t)g_nundo); j->nslot = g_nundo; g_nundo = 0;
+    } else if (kop != KM_LIST && !g_dry && g_state.base_ok) {
+        /* remember the slots we are about to overwrite: one level of undo */
+        int n = 0; char a[24], b[24];
+        if (kop == KM_RESETALL) { for (int p = 0; p < RY_POS; p++) if (is_remapped(p)) { g_undo[n].pos = p; memcpy(g_undo[n].cfg, g_state.base + p * 4, 4); n++; } }
+        else {
+            g_undo[n].pos = p1; memcpy(g_undo[n].cfg, g_state.base + p1 * 4, 4); n++;
+            if (kop == KM_SWAP) { g_undo[n].pos = p2; memcpy(g_undo[n].cfg, g_state.base + p2 * 4, 4); n++; }
+        }
+        g_nundo = n;
+        if (kop == KM_SWAP) snprintf(g_undo_what, sizeof g_undo_what, "swap %s <-> %s", phys_name(p1, a, sizeof a), phys_name(p2, b, sizeof b));
+        else if (kop == KM_RESETALL) snprintf(g_undo_what, sizeof g_undo_what, "reset of %d keys", n);
+        else snprintf(g_undo_what, sizeof g_undo_what, "change to %s", phys_name(p1, a, sizeof a));
+    }
+    start_job(j);
+}
+static void do_remap(int p, const uint8_t cfg[4]) {
+    const uint8_t *cur = g_state.base + p * 4;
+    int force = 0;
+    if (cur[0] == 10 && cur[1] == 1 && !(cfg[0] == 10 && cfg[1] == 1) && count_fn_live() <= 1) {
+        if (MessageBoxA(g_main, "This is the only Fn key on this profile.\n\nRemapping it removes every Fn shortcut (media keys, profile and "
+                        "lighting combos) until you undo it, reset it, or restore a backup.\n\nRemap it anyway?",
+                        "CHUM - last Fn key", MB_YESNO | MB_ICONWARNING | MB_DEFBUTTON2) != IDYES) return;
+        force = 1;
+    }
+    start_keymap(KM_REMAP, p, 0, cfg, force);
+}
+static void key_menu(int k, POINT spt) {
+    int p = key_pos(k);
+    if (!g_state.ok || !g_state.base_ok || p < 0) {
+        snprintf(g_info, sizeof g_info, "REMAP: establish the link first - remapping reads and writes the keyboard's own key matrix.");
+        PostMessageA(g_main, WM_APP_HOVER, 1, 0); return;
+    }
+    if (g_busy) return;
+    char nm[24], cur[48], head[128], undo[128];
+    phys_name(p, nm, sizeof nm); app_action_name(g_state.base + p * 4, cur, sizeof cur);
+    snprintf(head, sizeof head, "%s  (pos %d)  types %s%s", nm, p, cur, g_dry ? "   [DRY RUN]" : "");
+    const uint8_t *def = def_matrix();
+    int rem = is_remapped(p), nrem = count_remaps(), slash = find_phys(0x38);
+    HMENU mn = CreatePopupMenu(), ab = CreatePopupMenu();
+    AppendMenuA(mn, MF_STRING | MF_GRAYED, 0, head);
+    AppendMenuA(mn, MF_SEPARATOR, 0, NULL);
+    AppendMenuA(mn, MF_STRING, KM_REMAP, "Remap to...");
+    AppendMenuA(mn, MF_STRING, KM_SWAP, "Swap with...  (then click the other key)");
+    AppendMenuA(mn, MF_STRING, KM_DISABLE, "Disable this key");
+    AppendMenuA(ab, MF_STRING, KM_ABNT_SLASH, "This key types  / ?    (Intl1, 0x87)");
+    AppendMenuA(ab, MF_STRING, KM_ABNT_ALTGR, "This key types  /      (AltGr+Q, always works)");
+    AppendMenuA(ab, MF_STRING, KM_ABNT_BSL, "This key types  \\ |    (NonUSBackslash, 0x64)");
+    AppendMenuA(ab, MF_STRING, KM_ABNT_SEMI, "This key types  ; :    (the ANSI slash code)");
+    AppendMenuA(ab, MF_SEPARATOR, 0, NULL);
+    AppendMenuA(ab, MF_STRING | (slash < 0 ? MF_GRAYED : 0), KM_QUICK_ABNT2, "Quick fix: printed '/' key types  / ?");
+    AppendMenuA(mn, MF_POPUP, (UINT_PTR)ab, "ABNT2  (Windows layout: Portuguese - Brazil)");
+    AppendMenuA(mn, MF_SEPARATOR, 0, NULL);
+    AppendMenuA(mn, MF_STRING | (rem ? 0 : MF_GRAYED), KM_RESET1, "Reset this key to default");
+    char ra[64]; snprintf(ra, sizeof ra, "Reset ALL remapped keys (%d)", nrem);
+    AppendMenuA(mn, MF_STRING | (def && nrem ? 0 : MF_GRAYED), KM_RESETALL, ra);
+    AppendMenuA(mn, MF_STRING, KM_LIST, "List remaps in the terminal");
+    if (g_nundo) snprintf(undo, sizeof undo, "Undo last %s", g_undo_what); else snprintf(undo, sizeof undo, "Undo  (nothing to undo)");
+    AppendMenuA(mn, MF_STRING | (g_nundo ? 0 : MF_GRAYED), KM_UNDO, undo);
+    SetForegroundWindow(g_main);
+    int cmd = (int)TrackPopupMenu(mn, TPM_RETURNCMD | TPM_RIGHTBUTTON | TPM_NONOTIFY, spt.x, spt.y, 0, g_main, NULL);
+    DestroyMenu(mn);
+    uint8_t cfg[4] = { 0 };
+    switch (cmd) {
+    case KM_REMAP: {
+        char buf[64]; snprintf(buf, sizeof buf, "%s", cur);
+        snprintf(g_ask_title, sizeof g_ask_title, "REMAP  %s  (pos %d)  -  now types %s", nm, p, cur); g_ask_err[0] = 0;
+        for (;;) {
+            if (!ask_target(buf, sizeof buf)) return;
+            if (app_parse_target(&A, buf, cfg)) break;
+            snprintf(g_ask_err, sizeof g_ask_err, "'%.40s' is not a key name I know - try again", buf);
+        }
+        do_remap(p, cfg); break; }
+    case KM_SWAP:
+        g_swap_from = p;
+        snprintf(g_info, sizeof g_info, "SWAP MODE: click the key that trades places with %s  (right-click or click %s again = cancel)", nm, nm);
+        PostMessageA(g_main, WM_APP_HOVER, 1, 0); InvalidateRect(g_map, NULL, FALSE); break;
+    case KM_DISABLE:     do_remap(p, cfg); break;
+    case KM_ABNT_SLASH:  cfg[2] = 0x87; do_remap(p, cfg); break;
+    case KM_ABNT_ALTGR:  cfg[1] = 0x40; cfg[2] = 0x14; do_remap(p, cfg); break;
+    case KM_ABNT_BSL:    cfg[2] = 0x64; do_remap(p, cfg); break;
+    case KM_ABNT_SEMI:   cfg[2] = 0x38; do_remap(p, cfg); break;
+    case KM_QUICK_ABNT2:
+        append_log("ABNT2 quick fix: the printed '/' key will send Intl1 (ABNT2 '/ ?'). ';' and ':' then need another key -");
+        append_log("  right-click a spare key > ABNT2 > 'types ; :'. If '/' goes dead, use 'AltGr+Q' from the same menu.");
+        cfg[2] = 0x87; do_remap(slash, cfg); break;
+    case KM_RESET1: case KM_RESETALL: case KM_LIST: case KM_UNDO: start_keymap(cmd, p, 0, NULL, 0); break;
+    }
+}
+
 static void on_command(int id, int code) {
     int back = code == 0xBACC;
     job *j;
@@ -1260,7 +1512,8 @@ static void paint_all(HDC dc, RECT cr) {
     char b[160];
     snprintf(b, sizeof b, "selected: %d %s", count_selected(), count_selected() ? "key(s)" : "(none = INJECT hits ALL keys)");
     textA(dc, 330, 481, b, C_TEXT, g_font);
-    snprintf(b, sizeof b, "map: %s", map_kind() == 0 ? "X98HE art (manual)" : map_kind() == 1 ? "generated from your board's P/N" : "matrix grid (your board)");
+    { int nr = count_remaps(); char rc[32] = ""; if (nr) snprintf(rc, sizeof rc, " :: %d remapped", nr);
+      snprintf(b, sizeof b, "map: %s%s", map_kind() == 0 ? "X98HE art (manual)" : map_kind() == 1 ? "generated from P/N" : "matrix grid", rc); }
     textA(dc, 690, 481, b, C_DIM, g_fontsm);
     panel(dc, 16, 524, 400, 158, L"MAGNETIC");
     textA(dc, 28, 545, "ACTUATION", C_TEXT, g_font);  textA(dc, 222, 545, "RELEASE", C_TEXT, g_font);
@@ -1432,6 +1685,7 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE prev, LPSTR cmd, int show) {
       snprintf(A.backup_dir, sizeof A.backup_dir, "%s\\backups", exe); CreateDirectoryA(A.backup_dir, NULL); }
 
     WNDCLASSA c1; memset(&c1, 0, sizeof c1); c1.lpfnWndProc = seg_proc; c1.hInstance = inst; c1.lpszClassName = "ChumSeg"; c1.hCursor = LoadCursor(NULL, IDC_HAND); RegisterClassA(&c1);
+    WNDCLASSA c4; memset(&c4, 0, sizeof c4); c4.lpfnWndProc = ask_proc; c4.hInstance = inst; c4.lpszClassName = "ChumAsk"; c4.hCursor = LoadCursor(NULL, IDC_ARROW); RegisterClassA(&c4);
     WNDCLASSA c2; memset(&c2, 0, sizeof c2); c2.lpfnWndProc = map_proc; c2.hInstance = inst; c2.lpszClassName = "ChumMap"; c2.hCursor = LoadCursor(NULL, IDC_HAND); RegisterClassA(&c2);
     WNDCLASSW c3; memset(&c3, 0, sizeof c3); c3.lpfnWndProc = nfo_proc; c3.hInstance = inst; c3.lpszClassName = L"ChumNfo"; c3.hCursor = LoadCursor(NULL, IDC_ARROW);
     c3.hbrBackground = (HBRUSH)GetStockObject(BLACK_BRUSH); c3.hIcon = LoadIconA(inst, MAKEINTRESOURCEA(1)); RegisterClassW(&c3);

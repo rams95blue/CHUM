@@ -1,4 +1,4 @@
-# CHUM v1.2
+# CHUM v1.3
 <p align="center">
   <img src="docs/1.png">
   <img src="docs/2.png">
@@ -50,13 +50,51 @@ There's no installer, internet access, updater, autostart, background process or
   - **Any other board gets art generated from its part number (model ID).** The ID seeds the marble pattern, colour and glitch bands. The keys are laid out from the key matrix read off the board, with real widths (Space, Shift, Enter...). The same board always gets the same art.
   - If the key matrix can't be read, a plain matrix grid is shown.
 - **Controls:**
-  - **Click** a key to select or unselect it; **right-click** to select only that key.
+  - **Click** a key to select or unselect it.
+  - **Right-click** a key to select only that key and open the **remap menu** (see REMAP below).
   - **ALL / WASD / NONE / INVERT** are quick selections.
 - **Markings:**
   - The **bar** under a key shows its actuation depth (longer = deeper).
   - An **RT** tag means rapid trigger is on for that key.
+  - An **amber tag** (→P, →/?, →OFF…) means the key has been remapped and now types something other than its printed legend. The map label counts the remapped keys.
   - **Hover** a key to see its actuation, release, rapid-trigger values and dead zone on the INFO line.
 - **Nothing selected means changes go to ALL keys.**
+
+### ▓▒░ REMAP: right-click any key on the map
+<p align="center"><img src="docs/remap-map.png" width="720"></p>
+
+Remaps go to the keyboard's own memory for the **active profile**, so they work in every app and on every PC, with no software running. Key names always mean the key **as printed**, even after you've remapped it (swap O and P, and "O" is still the key with O printed on it).
+
+| Menu item | What it does |
+|---|---|
+| **Remap to...** | Opens a prompt. Type what the key should send: `P`, `LCtrl+C`, `Esc`, `Intl1`, `Fn`, `disable` or a raw code like `0x87`. ENTER writes it, ESC cancels. |
+| **Swap with...** | The key starts pulsing. Click a second key and the two trade places (for example O ↔ P). Right-click, or click the same key again, to cancel. |
+| **Disable this key** | The key sends nothing. |
+| **ABNT2 ›** | Fixes for an ANSI board used with the Windows layout **Portuguese (Brazil ABNT2)**. See below. |
+| **Reset this key / Reset ALL** | Puts keys back to the factory layout. Needs a known factory layout, so it works on the X98HE. Other boards can use RESTORE. |
+| **List remaps** | Prints every key that no longer types its legend to the terminal. |
+| **Undo last ...** | Puts back the keys the last remap, swap or reset changed. One level of undo. |
+
+Safety:
+- An automatic backup is written before the first real change.
+- Every write is read back to verify it landed.
+- **DRY RUN** simulates the change without writing.
+- CHUM won't remap the last **Fn** key without asking, because that would lose every Fn shortcut.
+
+**ABNT2 on an ANSI keyboard.** With the Windows layout set to Portuguese (Brazil ABNT2), an ANSI board has two problems:
+- The printed `/` key types `;`.
+- There is no key at all for `/ ?` or `\ |`, because ABNT2 boards have two extra keys that ANSI boards lack.
+
+The ABNT2 submenu fixes this one key at a time:
+
+| ABNT2 item | Sends | Result with ABNT2 active |
+|---|---|---|
+| types `/ ?` | `Intl1` (0x87) | `/`, and `?` with Shift. This is the "Quick fix" for the printed `/` key. |
+| types `/` | `RAlt+Q` (AltGr+Q) | `/` only. Use this if your firmware ignores Intl1 and the key goes dead. |
+| types `\ \|` | `NonUSBackslash` (0x64) | `\`, and `\|` with Shift. |
+| types `; :` | the ANSI slash code (0x38) | `;`, and `:` with Shift. Put it on a key you don't need, such as Scroll Lock. |
+
+The numpad `/` always types `/` in any layout.
 
 ### ▓▒░ MAGNETIC: switch behaviour
 | Control | What it does |

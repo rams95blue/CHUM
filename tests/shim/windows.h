@@ -103,6 +103,17 @@ enum { WM_CREATE = 1, WM_DESTROY = 2, WM_SIZE = 5, WM_PAINT = 0xF, WM_CLOSE = 0x
 #define CC_RGBINIT 1
 #define CC_FULLOPEN 2
 #define LOGPIXELSX 88
+#define VK_RETURN 13
+#define VK_ESCAPE 27
+#define WM_KEYDOWN 0x100
+#define WM_CHAR 0x102
+#define MF_STRING 0
+#define MF_GRAYED 1
+#define MF_POPUP 0x10
+#define MF_SEPARATOR 0x800
+#define TPM_RETURNCMD 0x100
+#define TPM_RIGHTBUTTON 2
+#define TPM_NONOTIFY 0x80
 
 /* GDI */
 #define NULL_BRUSH 5
@@ -195,6 +206,8 @@ WORD RegisterClassA(const WNDCLASSA *); WORD RegisterClassW(const WNDCLASSW *); 
 HCURSOR LoadCursor(HINSTANCE, LPCSTR); HICON LoadIconA(HINSTANCE, LPCSTR); int GetSystemMetrics(int); BOOL SystemParametersInfoA(UINT, UINT, void *, UINT);
 BOOL ChooseColorA(CHOOSECOLORA *); BOOL GetOpenFileNameA(OPENFILENAMEA *); BOOL GetSaveFileNameA(OPENFILENAMEA *);
 BOOL PlaySoundA(LPCSTR, HMODULE, DWORD);
+HMENU CreatePopupMenu(void); BOOL AppendMenuA(HMENU, UINT, UINT_PTR, LPCSTR); BOOL TrackPopupMenu(HMENU, UINT, int, int, int, HWND, const RECT *);
+BOOL DestroyMenu(HMENU); BOOL ClientToScreen(HWND, POINT *); BOOL GetWindowRect(HWND, RECT *); HWND SetFocus(HWND); BOOL SetForegroundWindow(HWND);
 HANDLE CreateThread(void *, size_t, LPTHREAD_START_ROUTINE, LPVOID, DWORD, DWORD *); BOOL CloseHandle(HANDLE);
 DWORD GetTickCount(void); DWORD GetModuleFileNameA(HMODULE, LPSTR, DWORD); BOOL CreateDirectoryA(LPCSTR, void *);
 HMODULE LoadLibraryA(LPCSTR); void *GetProcAddress(HMODULE, LPCSTR);

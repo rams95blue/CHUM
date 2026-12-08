@@ -35,6 +35,19 @@ int  app_backup(app_t *a, const char *path);
 int  app_auto_backup(app_t *a);                    /* once per session, before first real write */
 int  app_restore(app_t *a, const char *path, int all_son);
 
+/* keymap (remap / swap / reset). Positions are PHYSICAL: when the model has a known default layout, key names
+ * ("O", "Slash") always mean the key printed that way, even after it has been remapped. Writes go to the
+ * currently active profile. */
+const uint8_t *app_names_matrix(app_t *a);         /* default layout if known, else the live layer */
+int  app_keymap_layer(app_t *a);                   /* active profile 0-3 */
+int  app_read_layer(app_t *a, uint8_t out[RY_POS * 4]);
+int  app_parse_target(app_t *a, const char *s, uint8_t cfg[4]);              /* "P", "LCtrl+C", "0x87", "Fn", "disable" */
+const char *app_action_name(const uint8_t m[4], char *buf, size_t n);
+int  app_remap(app_t *a, int pos, const uint8_t cfg[4], int force);
+int  app_swap(app_t *a, int p1, int p2);
+int  app_reset_keys(app_t *a, const int sel[RY_POS]);              /* back to the default layout (needs a known one) */
+int  app_list_remaps(app_t *a);                                    /* prints keys that differ from the default */
+
 /* privacy */
 int  app_privacy_listen(app_t *a, int seconds, int show);
 int  app_before_write(app_t *a);

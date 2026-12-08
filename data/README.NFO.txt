@@ -5,7 +5,7 @@
   ╚██████╗██║  ██║╚██████╔╝██║ ╚═╝ ██║
    ╚═════╝╚═╝  ╚═╝ ╚═════╝ ╚═╝     ╚═╝
 
-        C H U M   v1.2   ::   magnetic switch trainer for RY5088 keyboards
+        C H U M   v1.3   ::   magnetic switch trainer for RY5088 keyboards
         ─────────────────────────────────────────────────────────────────
         chum (n.): the bloody bait thrown in the water to pull sharks in.
         this one is for the Attack Shark crowd... and 500+ other boards.
@@ -52,12 +52,33 @@
  out from the key matrix read off the board. Same board = same art.
  If the key matrix cannot be read, a plain matrix grid is shown instead.
    click .......... select / unselect a key
-   right-click .... select ONLY that key
+   right-click .... select ONLY that key + open the REMAP menu
    ALL / WASD / NONE / INVERT ... quick selections
    bar under a key  how deep its actuation point is (longer = deeper)
    RT tag ......... rapid trigger is ON for that key
+   amber tag ...... key is REMAPPED: shows what it types now (->P, ->/?)
    hover .......... shows that key's actuation, release, RT and dead zone
  Nothing selected = changes apply to ALL keys.
+
+╔══════════════════════════════════════════════════════════════════════════╗
+║  ▓▒░ REMAP   (right-click any key)                                       ║
+╚══════════════════════════════════════════════════════════════════════════╝
+ Written to the keyboard itself (active profile): works on any PC, no app.
+ Names always mean the PRINTED key, even after a remap.
+   Remap to... ... type the target: P  LCtrl+C  Esc  Intl1  Fn  disable  0x87
+   Swap with... .. the key pulses; click a 2nd key and they trade places
+                   (O <-> P). right-click or click it again = cancel
+   Disable ....... the key sends nothing
+   ABNT2 > ....... Windows layout "Portuguese (Brazil ABNT2)" on an ANSI board:
+       types / ?   sends Intl1 0x87       (Quick fix = the printed '/' key)
+       types /     sends AltGr+Q          (if your firmware ignores Intl1)
+       types \ |   sends NonUSBackslash   (ABNT2 has an extra key for it)
+       types ; :   sends the ANSI '/' code (ABNT2 puts ';' there)
+   Reset key / Reset ALL ... back to the factory layout (X98HE)
+   List remaps ... prints every remapped key in the terminal
+   Undo .......... puts back the keys the last remap/swap/reset changed
+ Auto-backup before the first write, read-back verify after every write,
+ DRY RUN simulates, and the last Fn key is never remapped without asking.
 
 ╔══════════════════════════════════════════════════════════════════════════╗
 ║  ▓▒░ MAGNETIC   (Hall-effect switch settings)                            ║

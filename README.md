@@ -1,4 +1,4 @@
-# CHUM v1.4
+# CHUM v1.5
 <p align="center">
   <img src="docs/1.png">
   <img src="docs/2.png">
@@ -41,18 +41,36 @@ There's no installer, internet access, updater, autostart, background process or
     - **READ-ONLY:** YC500-chip boards, where CHUM never writes.
   - Once linked, the button becomes **[ CUT THE LINE ]**. It closes the USB channel and the tank goes back to blue. Nothing is written.
 - **[?]:** README.NFO, the full guide.
-- **[♫]:** built-in chiptune, synthesised in code at startup (no files, no network). **On by default at 25% volume.** Click to toggle.
+- **[♫]:** the built-in score, synthesised in code at startup (no files, no network). **On by default at 25% volume.** Click to toggle. It's an **adaptive** score in a school-band style (tuba, marimba, glockenspiel, clavinet, funky drums), and it follows what CHUM is doing:
+
+  | When | What you hear |
+  |---|---|
+  | Offline | Tuba, light drums and clavinet: sneaking around. |
+  | Link up | A rising glockenspiel cue, then the full band and the glockenspiel theme. |
+  | Writing to the keyboard | A "dun!" hit, then timpani, brass stabs and shaker until it's done. |
+  | Write OK / swap / failed | Two bells / a xylophone "swap" / a sad trombone. |
+  | REMAP tab | Tiptoe music: pizzicato and woodblock. |
+  | TEST tab | Just the bed. **Every key you press plays a glockenspiel note.** |
+  | Cut the line | A falling xylophone and slide whistle; back to the sneaky groove. |
+  | CHUM not focused, or a prompt open | Muffled and quieter, until you come back. |
+
+  Layer changes land on the beat, so the music never cuts mid-phrase.
 - **[_] [X]:** minimise and quit. Drag the window by the header.
 
 ### ▓▒░ KEY MAP
-- **What it shows:**
-  - The X98HE is drawn from its own user manual, lightly glitched and kept legible.
-  - **Any other board gets art generated from its part number (model ID).** The ID seeds the marble pattern, colour and glitch bands. The keys are laid out from the key matrix read off the board, with real widths (Space, Shift, Enter...). The same board always gets the same art.
+- **What it shows:** a clean drawing of your keyboard, keycap by keycap, in the current theme colours.
+  - The X98HE uses the key positions from its user manual.
+  - Any other board is laid out from the key matrix read off the board itself, with real widths (Space, Shift, Enter...).
   - If the key matrix can't be read, a plain matrix grid is shown.
-- **Controls:**
-  - **Click** a key to select or unselect it.
-  - **Right-click** a key to select only that key and open the **remap menu** (see REMAP below).
-  - **ALL / WASD / NONE / INVERT** are quick selections.
+- **Three tabs under the map decide what clicking does.** The strip at the bottom of the map always says what to do next.
+
+  | Tab | Clicking a key... | Buttons |
+  |---|---|---|
+  | **TUNE** (default) | selects it for ACTUATION / RAPID TRIGGER | ALL / WASD / NONE / INVERT |
+  | **REMAP** | picks it; clicking a second key **swaps** them. You can also **drag** one key onto another. | REMAP TO... / DISABLE / RESET KEY / RESET ALL / UNDO / LAYOUT > |
+  | **TEST** | nothing, just type | CLEAR |
+
+- **Right-click** any key in any tab for the full remap menu.
 - **Markings:**
   - The **bar** under a key shows its actuation depth (longer = deeper).
   - An **RT** tag means rapid trigger is on for that key.
@@ -60,15 +78,33 @@ There's no installer, internet access, updater, autostart, background process or
   - **Hover** a key to see its actuation, release, rapid-trigger values and dead zone on the INFO line.
 - **Nothing selected means changes go to ALL keys.**
 
-### ▓▒░ REMAP: right-click any key on the map
+### ▓▒░ REMAP: the REMAP tab, or right-click any key
 <p align="center"><img src="docs/remap-map.png" width="720"></p>
 
 Remaps go to the keyboard's own memory for the **active profile**, so they work in every app and on every PC, with no software running. Key names always mean the key **as printed**, even after you've remapped it (swap O and P, and "O" is still the key with O printed on it).
 
+**Any key can be swapped with, or remapped to, any other key, combo or code.** ABNT2 is just one preset. Some examples:
+- Swap O ↔ P.
+- Caps Lock → LCtrl.
+- Disable the Win key.
+- Esc ↔ the backtick key.
+- RAlt → Menu.
+- A key → `LCtrl+LShift+Esc`.
+
+**Swap two keys:** open the **REMAP** tab, click the first key (it turns amber and pulses), then click the second. Or drag the first key onto the second. The two trade places at once; **UNDO** puts them back.
+
+**Change one key:** pick it, then use the buttons:
+- **REMAP TO...** opens a prompt where you type the target.
+- **DISABLE** makes the key send nothing.
+- **RESET KEY** puts it back to its printed legend.
+- **LAYOUT >** holds the ABNT2 and any-layout presets.
+
+The same actions are on the right-click menu:
+
 | Menu item | What it does |
 |---|---|
 | **Remap to...** | Opens a prompt. Type what the key should send: `P`, `LCtrl+C`, `Esc`, `Intl1`, `Fn`, `disable` or a raw code like `0x87`. ENTER writes it, ESC cancels. |
-| **Swap with...** | The key starts pulsing. Click a second key and the two trade places (for example O ↔ P). Right-click, or click the same key again, to cancel. |
+| **Swap with...** | Switches to the REMAP tab with this key picked. Click (or drop onto) a second key and the two trade places. Click the picked key again to drop it. |
 | **Disable this key** | The key sends nothing. |
 | **ABNT2 ›** | Fixes for an ANSI board used with the Windows layout **Portuguese (Brazil ABNT2)**. See below. |
 | **Reset this key / Reset ALL** | Puts keys back to the factory layout. Needs a known factory layout, so it works on the X98HE. Other boards can use RESTORE. |
@@ -96,10 +132,22 @@ The ABNT2 submenu fixes this one key at a time:
 
 The numpad `/` always types `/` in any layout.
 
-### ▓▒░ KEY TEST: check what every key really types
+**Why a key can't change with the Windows layout.** A keyboard never sends characters. It sends key *codes*, and Windows turns each code into a character using the layout you selected. So:
+- `Intl1` (0x87) types `/ ?` under ABNT2, but the US / ANSI layout maps that code to nothing, so the key looks blank.
+- The keyboard can't know which layout Windows is using; nothing tells it.
+
+What you can do:
+
+| Option | Result | Trade-off |
+|---|---|---|
+| **LAYOUT > "types / in ANY layout"** (sends the **numpad slash**, `KP/`) | `/` under ABNT2, US, US-Intl and every other layout. | Shift+key won't give `?`. |
+| **Keep two profiles** | Remaps are stored per profile. Keep one profile stock for ANSI and one with the ABNT2 fixes, then switch with the keyboard's profile shortcut. | One shortcut press when you change layout. |
+| **Stay on ABNT2 in Windows** | Use the Intl1 fix plus a spare key for `; :`. | Needs Windows on ABNT2. |
+
+### ▓▒░ TEST: check what every key really types
 <p align="center"><img src="docs/key-test.png" width="720"></p>
 
-Press **[ ] KEY TEST** under the map, then type. For every key press, the INFO line shows the whole chain:
+Open the **TEST** tab under the map, then type. For every key press, the INFO line shows the whole chain:
 
 > printed **Slash** → sends **Intl1 (0x87)** → Windows typed **'/'**   [Portuguese (Brazil ABNT2)]
 
@@ -119,11 +167,11 @@ Limits:
 
 #### 5-minute hardware check (do this once after remapping)
 1. In Windows, switch to the layout you actually use (for example Portuguese (Brazil ABNT2)), then link the keyboard.
-2. Right-click the printed `/` key › ABNT2 › **Quick fix**.
-3. Turn on KEY TEST and press `/`. The INFO line must say *typed '/'*. Press Shift+`/`: it must say *'?'*.
+2. Open the **REMAP** tab › **LAYOUT >** › **Quick fix for ABNT2** (or right-click the printed `/` key › ABNT2 › Quick fix).
+3. Open the **TEST** tab and press `/`. The INFO line must say *typed '/'*. Press Shift+`/`: it must say *'?'*.
    - If the key gives nothing, your firmware ignores Intl1. Right-click › ABNT2 › **types /** (AltGr+Q).
-4. Right-click O › **Swap with...** › click P. Press O and P: each must type the other letter.
-5. Right-click › **Undo** (or **Reset ALL**). O and P type themselves again.
+4. In **REMAP**, click O then click P (or drag O onto P). In **TEST**, O and P must each type the other letter.
+5. In **REMAP**, press **UNDO** (or **RESET ALL**). O and P type themselves again.
 6. Sweep every key once and check every key gets a green tick, with no red CH tags.
 
 ### ▓▒░ MAGNETIC: switch behaviour
@@ -192,4 +240,4 @@ Without `--apply`, every change is a dry run that prints the packets.
 `./build.sh` uses mingw-w64 on Linux or MSYS2 on Windows. Host-side tests run against a simulated keyboard:
 `gcc tests/test.c tests/mock_kb.c src/app.c src/ry.c -lm -o test && ./test`
 
-The art is regenerated by `tools/make_art.py` (the manual drawing goes through a marble and glitch filter) and `tools/make_logo.py` (chrome wordmark and icon).
+`tools/make_art.py` extracts the X98HE key positions from the manual (`src/kbart_map.h`), and `tools/make_logo.py` makes the wordmark and icon. `tests/music_demo.c` renders a scripted session through the adaptive mixer to a WAV.

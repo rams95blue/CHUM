@@ -4,10 +4,11 @@
 #include <stdio.h>
 #include <stdlib.h>
 
+int chum_music_start(void); void chum_music_stop(void);
 #define WinMain gui_WinMain
 #include "../../src/gui.c"
 
-struct shim_wnd { int id, x, y, w, h, enabled; char cls[32]; LONG_PTR user; char *text; HWND parent; HDC surf; HBITMAP sb; };
+struct shim_wnd { int id, x, y, w, h, enabled, hidden; char cls[32]; LONG_PTR user; char *text; HWND parent; HDC surf; HBITMAP sb; };
 static struct shim_wnd WN[160]; static int NW;
 static HDC g_screen; static struct shim_wnd *g_mainw;
 void shim_save_ppm(HDC d, const char *path);
@@ -60,7 +61,7 @@ UINT_PTR SetTimer(HWND h, UINT_PTR i, UINT e, void *f) { (void)h; (void)e; (void
 BOOL KillTimer(HWND h, UINT_PTR i) { (void)h; (void)i; return 1; }
 void PostQuitMessage(int c) { (void)c; }
 BOOL DestroyWindow(HWND h) { (void)h; return 1; }
-BOOL ShowWindow(HWND h, int s) { (void)h; (void)s; return 1; }
+BOOL ShowWindow(HWND h, int s) { if (h) h->hidden = (s == SW_HIDE); return 1; }
 BOOL UpdateWindow(HWND h) { (void)h; return 1; }
 BOOL MoveWindow(HWND h, int x, int y, int w, int hh, BOOL r) { (void)h; (void)x; (void)y; (void)w; (void)hh; (void)r; return 1; }
 int MessageBoxA(HWND h, LPCSTR t, LPCSTR c, UINT f) { (void)h; (void)t; (void)c; (void)f; return IDYES; }
@@ -86,7 +87,12 @@ DWORD GetModuleFileNameA(HMODULE m, LPSTR b, DWORD n) { (void)m; snprintf(b, n, 
 BOOL CreateDirectoryA(LPCSTR p, void *s) { (void)p; (void)s; return 1; }
 HMODULE LoadLibraryA(LPCSTR n) { (void)n; return NULL; }
 void *GetProcAddress(HMODULE m, LPCSTR n) { (void)m; (void)n; return NULL; }
-const void *chum_music_wav(size_t *len) { *len = 0; return NULL; }
+int chum_music_start(void) { return 0; }
+void chum_music_stop(void) { }
+HWND SetCapture(HWND h) { return h; }
+BOOL ReleaseCapture(void) { return 1; }
+HWND GetForegroundWindow(void) { return g_mainw; }
+BOOL IsIconic(HWND h) { (void)h; return 0; }
 HMENU CreatePopupMenu(void) { return NULL; }
 BOOL PeekMessageA(MSG *m, HWND h, UINT a, UINT b, UINT f) { (void)m; (void)h; (void)a; (void)b; (void)f; return 0; }
 static LONG g_fake_time = 1000;
@@ -105,7 +111,7 @@ static void frame_out(const char *path) {
     PAINTSTRUCT ps;
     main_proc(g_mainw, WM_PAINT, 0, 0);
     for (int i = 0; i < NW; i++) {
-        struct shim_wnd *c = &WN[i]; if (c->parent != g_mainw) continue;
+        struct shim_wnd *c = &WN[i]; if (c->parent != g_mainw || c->hidden) continue;
         if (!strcmp(c->cls, "ChumMap")) map_proc(c, WM_PAINT, 0, 0);
         else if (!strcmp(c->cls, "ChumSeg")) seg_proc(c, WM_PAINT, 0, 0);
         else if (!strcmp(c->cls, "BUTTON")) {
@@ -186,13 +192,13 @@ int main(int argc, char **argv) {
           if (u == 0x12) po = i; if (u == 0x13) pp = i; if (u == 0x38) ps = i; if (u == 0x39) pc = i; if (u == 0x14) pq = i; }
       m[po * 4 + 2] = 0x13; m[pp * 4 + 2] = 0x12; m[ps * 4 + 2] = 0x87; m[pc * 4 + 2] = 0xE0;
       push_state(1, 2964, "Attack Shark X98HE", m);
-      g_swap_from = pq; g_anim = 0;
+      set_mode(MODE_REMAP); g_swap_from = pq; g_anim = 1;
       for (int i = 0; i < key_count(); i++) *key_sel(i) = 0;
       tick(30); g_gl_left = 0; g_gl_next = 999;
       snprintf(p, sizeof p, "%s_03b_remaps.ppm", out); frame_out(p);
-      g_swap_from = -1;
+      set_mode(MODE_TUNE);
       /* key test: sweep a few keys, then hold the printed '/' key (now Intl1, typed '/' under ABNT2) */
-      kt_toggle(); g_kt_focus = 1;
+      set_mode(MODE_TEST); g_kt_focus = 1;
       static const int SC[] = { 0x10, 0x11, 0x12, 0x13, 0x14, 0x1E, 0x1F, 0x20, 0x18, 0x19, 0x39, 0x2A, 0x02, 0x03 };
       for (unsigned i = 0; i < sizeof SC / sizeof SC[0]; i++) {
           g_fake_time += 120; map_proc(g_map, WM_KEYDOWN, 0, (LPARAM)SC[i] << 16);
@@ -205,7 +211,7 @@ int main(int argc, char **argv) {
       tick(3); g_gl_left = 0; g_gl_next = 999;
       snprintf(p, sizeof p, "%s_03d_keytest.ppm", out); frame_out(p);
       printf("INFO: %s\n", g_info);
-      kt_toggle();
+      set_mode(MODE_TUNE);
       /* the remap prompt */
       snprintf(g_ask_title, sizeof g_ask_title, "REMAP  Slash  (pos %d)  -  now types Intl1", ps); g_ask_err[0] = 0;
       HWND d = mkw("ChumAsk", 0, 0, 480, 176, NULL, 0);

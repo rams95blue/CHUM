@@ -5,7 +5,7 @@
   ╚██████╗██║  ██║╚██████╔╝██║ ╚═╝ ██║
    ╚═════╝╚═╝  ╚═╝ ╚═════╝ ╚═╝     ╚═╝
 
-        C H U M   v1.4   ::   magnetic switch trainer for RY5088 keyboards
+        C H U M   v1.5   ::   magnetic switch trainer for RY5088 keyboards
         ─────────────────────────────────────────────────────────────────
         chum (n.): the bloody bait thrown in the water to pull sharks in.
         this one is for the Attack Shark crowd... and 500+ other boards.
@@ -51,8 +51,12 @@
  id seeds the marble pattern, colour and glitch bands, and the keys are laid
  out from the key matrix read off the board. Same board = same art.
  If the key matrix cannot be read, a plain matrix grid is shown instead.
-   click .......... select / unselect a key
-   right-click .... select ONLY that key + open the REMAP menu
+   tabs under the map decide what a click does:
+     TUNE ......... click = select keys for ACTUATION / RT
+     REMAP ........ click a key, then another = SWAP them (or drag one
+                    onto the other). buttons change the picked key
+     TEST ......... type: keys light up, INFO shows what Windows typed
+   right-click .... the full remap menu, in any tab
    ALL / WASD / NONE / INVERT ... quick selections
    bar under a key  how deep its actuation point is (longer = deeper)
    RT tag ......... rapid trigger is ON for that key
@@ -61,7 +65,7 @@
  Nothing selected = changes apply to ALL keys.
 
 ╔══════════════════════════════════════════════════════════════════════════╗
-║  ▓▒░ KEY TEST   (button under the map)                                   ║
+║  ▓▒░ TEST   (tab under the map)                                          ║
 ╚══════════════════════════════════════════════════════════════════════════╝
  Press keys: the INFO line shows  printed key -> code sent -> what Windows
  typed  with your current Windows layout. READ-ONLY, sees keys only while
@@ -76,6 +80,7 @@
 ║  ▓▒░ REMAP   (right-click any key)                                       ║
 ╚══════════════════════════════════════════════════════════════════════════╝
  Written to the keyboard itself (active profile): works on any PC, no app.
+ ANY key can be swapped or remapped to ANY key / combo - ABNT2 is a preset.
  Names always mean the PRINTED key, even after a remap.
    Remap to... ... type the target: P  LCtrl+C  Esc  Intl1  Fn  disable  0x87
    Swap with... .. the key pulses; click a 2nd key and they trade places
@@ -86,6 +91,10 @@
        types /     sends AltGr+Q          (if your firmware ignores Intl1)
        types \ |   sends NonUSBackslash   (ABNT2 has an extra key for it)
        types ; :   sends the ANSI '/' code (ABNT2 puts ';' there)
+       types / in ANY layout   sends the NUMPAD slash: '/' in every layout
+ Why not one key per layout? the keyboard sends key CODES; Windows picks the
+ character from YOUR layout. Intl1 is '/?' in ABNT2 and blank in US.
+ Use the any-layout '/', or keep ABNT2 fixes on a 2nd profile.
    Reset key / Reset ALL ... back to the factory layout (X98HE)
    List remaps ... prints every remapped key in the terminal
    Undo .......... puts back the keys the last remap/swap/reset changed

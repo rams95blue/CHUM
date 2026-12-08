@@ -92,6 +92,17 @@ BOOL Ellipse(HDC d, int l, int t, int r, int b) {
     }
     return 1;
 }
+BOOL RoundRect(HDC d, int l, int t, int r, int b, int ew, int eh) {
+    double rx = ew / 2.0, ry = eh / 2.0; uint32_t c, p = pen_color(d); int fillit = brush_color(d, &c);
+    for (int y = t; y < b; y++) for (int x = l; x < r; x++) {
+        double cx = x < l + rx ? l + rx : x > r - 1 - rx ? r - 1 - rx : x, cy = y < t + ry ? t + ry : y > b - 1 - ry ? b - 1 - ry : y;
+        double dx = (x - cx) / rx, dy = (y - cy) / ry, e = dx * dx + dy * dy;
+        if (e > 1.0) continue;
+        int edge = x == l || x == r - 1 || y == t || y == b - 1 || e > 1.0 - 2.2 / (rx < ry ? rx : ry);
+        if (edge) put(d, x, y, p); else if (fillit) put(d, x, y, c);
+    }
+    return 1;
+}
 BOOL Polygon(HDC d, const POINT *pt, int n) {
     int miny = pt[0].y, maxy = pt[0].y;
     for (int i = 1; i < n; i++) { if (pt[i].y < miny) miny = pt[i].y; if (pt[i].y > maxy) maxy = pt[i].y; }

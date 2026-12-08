@@ -4,7 +4,7 @@
 #include <string.h>
 #include "app.h"
 
-#define VERSION "1.4.0"
+#define VERSION "1.5.0"
 
 static void out(void *ctx, const char *line) { (void)ctx; puts(line); fflush(stdout); }
 
@@ -40,7 +40,8 @@ static void usage(void) {
 "  chum-cli reset-keys SPEC              put keys back to the default layout (all = every key)\n"
 "  chum-cli abnt2 [--altgr]              ANSI board + Windows 'Portuguese (Brazil ABNT2)': makes the\n"
 "                                        printed '/' key type '/ ?' (sends Intl1 0x87; --altgr sends\n"
-"                                        RAlt+Q instead, which always works but has no '?')\n"
+"                                        RAlt+Q instead, which always works but has no '?';\n"
+"                                        --any sends the NUMPAD slash: '/' in EVERY Windows layout, no '?')\n"
 "\n"
 "  chum-cli restore FILE [--all-son]     write a backup back to the keyboard\n"
 "  chum-cli privacy --stream-off         turn the analog key-travel stream off\n"
@@ -181,10 +182,10 @@ int main(int argc, char **argv) {
         if (!strcmp(cmd, "swap")) rc = !app_swap(a, pos[0], pos[1]);
         else {
             uint8_t cfg[4];
-            const char *tgt = !strcmp(cmd, "abnt2") ? (flag(argc, argv, "--altgr") ? "RAlt+Q" : "Intl1") : argv[3];
+            const char *tgt = !strcmp(cmd, "abnt2") ? (flag(argc, argv, "--altgr") ? "RAlt+Q" : flag(argc, argv, "--any") ? "KP/" : "Intl1") : argv[3];
             if (!app_parse_target(a, tgt, cfg)) { rc = 1; goto done; }
             rc = !app_remap(a, pos[0], cfg, flag(argc, argv, "--force"));
-            if (!rc && !strcmp(cmd, "abnt2"))
+            if (!rc && !strcmp(cmd, "abnt2") && !flag(argc, argv, "--any"))
                 puts("Note: with ABNT2 the printed '/' key used to type ';' - after this, ';' and ':' need another key\n"
                      "      (e.g.  chum-cli remap ScrollLock Slash --apply  puts ';' on Scroll Lock).\n"
                      "      If the key goes dead, this firmware ignores Intl1: run  chum-cli abnt2 --altgr --apply");

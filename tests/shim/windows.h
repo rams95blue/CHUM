@@ -42,7 +42,7 @@ typedef volatile LONG *PLONG_;
 /* message & style constants (values only need to be distinct) */
 enum { WM_CREATE = 1, WM_DESTROY = 2, WM_SIZE = 5, WM_PAINT = 0xF, WM_CLOSE = 0x10, WM_ERASEBKGND = 0x14, WM_SETFONT = 0x30,
        WM_DRAWITEM = 0x2B, WM_NCHITTEST = 0x84, WM_COMMAND = 0x111, WM_TIMER = 0x113, WM_CTLCOLOREDIT = 0x133,
-       WM_CTLCOLORSTATIC = 0x138, WM_MOUSEMOVE = 0x200, WM_LBUTTONDOWN = 0x201, WM_LBUTTONDBLCLK = 0x203,
+       WM_CTLCOLORSTATIC = 0x138, WM_MOUSEMOVE = 0x200, WM_LBUTTONDOWN = 0x201, WM_LBUTTONUP = 0x202, WM_LBUTTONDBLCLK = 0x203,
        WM_RBUTTONDOWN = 0x204, WM_RBUTTONUP = 0x205, WM_MOUSELEAVE = 0x2A3, WM_APP = 0x8000 };
 #define WS_CHILD 1
 #define WS_VISIBLE 2
@@ -74,6 +74,7 @@ enum { WM_CREATE = 1, WM_DESTROY = 2, WM_SIZE = 5, WM_PAINT = 0xF, WM_CLOSE = 0x
 #define ODS_SELECTED 1
 #define ODS_DISABLED 4
 #define SW_SHOW 5
+#define SW_HIDE 0
 #define SW_MINIMIZE 6
 #define CW_USEDEFAULT 0
 #define MB_YESNO 4
@@ -145,6 +146,7 @@ enum { WM_CREATE = 1, WM_DESTROY = 2, WM_SIZE = 5, WM_PAINT = 0xF, WM_CLOSE = 0x
 #define DIB_RGB_COLORS 0
 #define FW_NORMAL 400
 #define FW_BOLD 700
+#define FW_SEMIBOLD 600
 #define DEFAULT_CHARSET 1
 #define OUT_TT_PRECIS 4
 #define CLIP_DEFAULT_PRECIS 0
@@ -182,7 +184,7 @@ HPEN CreatePen(int, int, COLORREF); HFONT CreateFontA(int, int, int, int, int, D
 COLORREF SetDCBrushColor(HDC, COLORREF); COLORREF SetDCPenColor(HDC, COLORREF); COLORREF SetTextColor(HDC, COLORREF);
 COLORREF SetBkColor(HDC, COLORREF); int SetBkMode(HDC, int); int SetStretchBltMode(HDC, int); BOOL SetBrushOrgEx(HDC, int, int, POINT *);
 int FillRect(HDC, const RECT *, HBRUSH); BOOL Rectangle(HDC, int, int, int, int); BOOL Ellipse(HDC, int, int, int, int);
-BOOL Polygon(HDC, const POINT *, int); BOOL BitBlt(HDC, int, int, int, int, HDC, int, int, DWORD);
+BOOL Polygon(HDC, const POINT *, int); BOOL RoundRect(HDC, int, int, int, int, int, int); BOOL BitBlt(HDC, int, int, int, int, HDC, int, int, DWORD);
 BOOL StretchBlt(HDC, int, int, int, int, HDC, int, int, int, int, DWORD);
 BOOL AlphaBlend(HDC, int, int, int, int, HDC, int, int, int, int, BLENDFUNCTION);
 BOOL TextOutA(HDC, int, int, LPCSTR, int); BOOL TextOutW(HDC, int, int, LPCWSTR, int);
@@ -222,7 +224,7 @@ HCURSOR LoadCursor(HINSTANCE, LPCSTR); HICON LoadIconA(HINSTANCE, LPCSTR); int G
 BOOL ChooseColorA(CHOOSECOLORA *); BOOL GetOpenFileNameA(OPENFILENAMEA *); BOOL GetSaveFileNameA(OPENFILENAMEA *);
 BOOL PlaySoundA(LPCSTR, HMODULE, DWORD);
 HMENU CreatePopupMenu(void); BOOL AppendMenuA(HMENU, UINT, UINT_PTR, LPCSTR); BOOL TrackPopupMenu(HMENU, UINT, int, int, int, HWND, const RECT *);
-BOOL DestroyMenu(HMENU); BOOL PeekMessageA(MSG *, HWND, UINT, UINT, UINT); LONG GetMessageTime(void); BOOL GetKeyboardLayoutNameA(LPSTR); BOOL ClientToScreen(HWND, POINT *); BOOL GetWindowRect(HWND, RECT *); HWND SetFocus(HWND); BOOL SetForegroundWindow(HWND);
+BOOL DestroyMenu(HMENU); BOOL PeekMessageA(MSG *, HWND, UINT, UINT, UINT); LONG GetMessageTime(void); BOOL GetKeyboardLayoutNameA(LPSTR); BOOL ClientToScreen(HWND, POINT *); BOOL GetWindowRect(HWND, RECT *); HWND SetFocus(HWND); BOOL SetForegroundWindow(HWND); HWND SetCapture(HWND); BOOL ReleaseCapture(void); HWND GetForegroundWindow(void); BOOL IsIconic(HWND);
 HANDLE CreateThread(void *, size_t, LPTHREAD_START_ROUTINE, LPVOID, DWORD, DWORD *); BOOL CloseHandle(HANDLE);
 DWORD GetTickCount(void); DWORD GetModuleFileNameA(HMODULE, LPSTR, DWORD); BOOL CreateDirectoryA(LPCSTR, void *);
 HMODULE LoadLibraryA(LPCSTR); void *GetProcAddress(HMODULE, LPCSTR);

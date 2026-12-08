@@ -1,4 +1,4 @@
-"""CHUM logo (chrome keygen wordmark + shark fin) and app icon.
+"""CHUM logo (minimal heavy wordmark + accent bar) and app icon.
 Outputs: res/logo.raw (uint32 w, uint32 h, then premultiplied BGRA rows top-down), preview png, res/chum.ico"""
 import sys, struct, numpy as np
 from PIL import Image, ImageDraw, ImageFont, ImageFilter
@@ -10,56 +10,34 @@ FONT = '/usr/share/fonts/truetype/google-fonts/ofl/archivoblack/ArchivoBlack-Reg
 src = Image.open(ICO_IN); src.load(); src = src.convert('RGBA')
 fin = src.crop((0, 0, src.width, 84)); fin = fin.crop(fin.getbbox())
 
-# ---------------- wordmark mask
-S = 4  # supersample
-W, H = 560 * S, 132 * S
-mask = Image.new('L', (W, H), 0)
-d = ImageDraw.Draw(mask)
-font = ImageFont.truetype(FONT, 112 * S)
-tx = 128 * S
-d.text((tx, 2 * S), "CHUM", font=font, fill=255)
-finm = fin.getchannel('A').resize((int(fin.width * 1.25 * S), int(fin.height * 1.25 * S)), Image.LANCZOS)
-mask.paste(finm, (6 * S, 26 * S), finm)
-# italic shear
-mask = mask.transform(mask.size, Image.AFFINE, (1, 0.16, -14 * S, 0, 1, 0), Image.BICUBIC)
+# ---------------- wordmark: minimal, heavy, upright. One flat colour; CHUM.exe adds the glitch live.
+MONT = '/usr/share/fonts/truetype/google-fonts/ofl/montserrat/Montserrat[wght].ttf'
+S = 4
+font = ImageFont.truetype(MONT, 96 * S)
+try: font.set_variation_by_axes([900])
+except Exception: pass
+probe = Image.new('L', (10, 10)); pd = ImageDraw.Draw(probe)
+TRACK = -6 * S                                  # tight tracking
+widths = [pd.textlength(ch, font=font) for ch in "CHUM"]
+W = int(sum(widths) + TRACK * 3 + 40 * S); H = 120 * S
+mask = Image.new('L', (W, H), 0); d = ImageDraw.Draw(mask)
+x = 20 * S
+for ch, w_ in zip("CHUM", widths):
+    d.text((x, 0), ch, font=font, fill=255); x += w_ + TRACK
 bb = mask.getbbox()
-mask = mask.crop((bb[0] - 10 * S, bb[1] - 10 * S, bb[2] + 10 * S, bb[3] + 10 * S))
+# a short accent bar under the word: the only ornament
+bar_h = 7 * S; gap = 9 * S
+mask = mask.crop((bb[0], bb[1], bb[2], bb[3] + gap + bar_h))
 W, H = mask.size
 m = np.array(mask).astype(np.float32) / 255.0
-
-# ---------------- chrome gradient (bright sky, hard horizon, reflective floor)
-y = np.linspace(0, 1, H)[:, None]
-top = np.array([255, 255, 255]); sky = np.array([150, 210, 255]); hor = np.array([10, 30, 90])
-flo = np.array([40, 150, 255]); bot = np.array([220, 245, 255])
-def lerp(a, b, t): return a + (b - a) * t
-grad = np.zeros((H, 1, 3))
-for i, t in enumerate(y[:, 0]):
-    if t < 0.48: c = lerp(top, sky, t / 0.48)
-    elif t < 0.53: c = lerp(sky, hor, (t - 0.48) / 0.05)
-    elif t < 0.60: c = lerp(hor, flo, (t - 0.53) / 0.07)
-    else: c = lerp(flo, bot, (t - 0.60) / 0.40)
-    grad[i, 0] = c
-fill = np.repeat(grad, W, axis=1)
-
-# ---------------- outline + glow
-mask_img = Image.fromarray((m * 255).astype(np.uint8))
-out1 = np.array(mask_img.filter(ImageFilter.MaxFilter(2 * 3 * S + 1))).astype(np.float32) / 255.0
-glow = np.array(mask_img.filter(ImageFilter.MaxFilter(2 * 5 * S + 1)).filter(ImageFilter.GaussianBlur(9 * S))).astype(np.float32) / 255.0
-
-rgb = np.zeros((H, W, 3)); a = np.zeros((H, W))
-glow_c = np.array([30, 120, 255])
-rgb += glow_c * glow[..., None]; a = np.maximum(a, glow * 0.85)
-edge = np.clip(out1 - m, 0, 1)
-rgb = rgb * (1 - out1[..., None]) + np.array([2, 8, 30]) * out1[..., None]; a = np.maximum(a, out1)
-rgb = rgb * (1 - m[..., None]) + fill * m[..., None]
-# thin bright rim on top edges
-rim = np.clip(m - np.roll(m, S * 2, axis=0), 0, 1)
-rgb += np.array([255, 255, 255]) * rim[..., None] * 0.6
-
-# (no baked glitch: CHUM.exe glitches the logo live)
-rgb = np.clip(rgb, 0, 255); a = np.clip(a, 0, 1)
+m[H - bar_h:, :] = 0
+acc = np.zeros_like(m); acc[H - bar_h:, : int(W * 0.34)] = 1.0
+word = np.array([236, 246, 255], dtype=np.float32); accent = np.array([64, 214, 255], dtype=np.float32)
+rgb = word * m[..., None] + accent * acc[..., None]
+a = np.clip(m + acc, 0, 1)
 img = Image.fromarray(np.dstack([rgb, a * 255]).astype(np.uint8), 'RGBA')
 img = img.resize((W // S, H // S), Image.LANCZOS)
+pad = Image.new('RGBA', (img.width + 4, img.height + 4), (0, 0, 0, 0)); pad.alpha_composite(img, (2, 2)); img = pad
 w, h = img.size
 bg = Image.new('RGBA', img.size, (0, 3, 12, 255)); bg.alpha_composite(img); bg.save(PREVIEW)
 

@@ -151,6 +151,53 @@ static void push_state(int ok, uint32_t id, const char *model, const uint8_t *ma
 }
 static void strip(uint8_t *m, int lo, int hi) { for (int p = 0; p < RY_POS; p++) { int u = m[p * 4 + 2]; if (m[p * 4] == 0 && u >= lo && u <= hi) m[p * 4 + 2] = 0; } }
 
+
+/* ---- repo art: clean, staged frames for the README (run: preview DIR art) */
+static void art_state(int feeding_lmode) {
+    dev_state *s = calloc(1, sizeof *s);
+    s->ok = 1; s->id = 2964; s->usb = 0x0502; s->pid = 0x5029; s->step = 200; s->fam = 'R'; s->known = 1; s->rate = 8000;
+    snprintf(s->model, sizeof s->model, "Attack Shark X98HE");
+    memcpy(s->base, X98HE_MATRIX, sizeof s->base); s->base_ok = 1; s->have_mag = 1;
+    for (int p = 0; p < RY_POS; p++) { s->mag.act[p] = 140; s->mag.rel[p] = 160; s->mag.rtp[p] = 100; s->mag.rtr[p] = 100; s->mag.mode[p] = 0x80; }
+    s->prof_ok = 1; s->prof = 0;
+    s->profs[0] = (app_prof){ 1, 0, 0, 0 }; s->profs[1] = (app_prof){ 1, 1, 1, 0 }; s->profs[2] = (app_prof){ 1, 0, 0, 0 }; s->profs[3] = (app_prof){ 1, 0, 0, 0 };
+    main_proc(g_mainw, WM_APP_STATE, J_CONNECT, (LPARAM)s);
+    main_proc(g_mainw, WM_APP_DONE, 0, 0);
+    for (int i = 0; i < NLMODES; i++) if (!strcmp(ry_light_name(LMODES[i]), feeding_lmode ? "Ripple" : "Static")) g_lmodesel = i;
+    g_rainbow = feeding_lmode; g_color = RGB(0xFF, 0xF7, 0x5E);
+    SetWindowLongPtrA(GetDlgItem(g_main, ID_BRIGHT), GWLP_USERDATA, 0); SetWindowLongPtrA(GetDlgItem(g_main, ID_SPEED), GWLP_USERDATA, 0);
+}
+static void art_clean(void) { for (int i = 0; i < NOV; i++) g_ov[i].kind = 0; g_gl_left = 0; g_gl_next = 999; }
+static int art(const char *out) {
+    char p[512];
+    srand(21);
+    /* 1: offline */
+    tick(90); art_clean();
+    snprintf(p, sizeof p, "%s/1.ppm", out); frame_out(p);
+    /* 2: link up - the bait just hit the water */
+    append_log("23:24:04 Sleep (s)   : BT 120  2.4G 120  deep BT 1680  deep 2.4G 1680");
+    append_log("23:24:04 Lighting    : Static (mode 1)  brightness 0/4  speed 0/4  option 0  colour flag 8  RGB FFF75E");
+    append_log("23:24:04 link up. 526 boards in the catalogue. all reads done - nothing written.");
+    art_state(0);
+    g_finx = 300; g_findir = 1;
+    tick(30); art_clean();
+    snprintf(p, sizeof p, "%s/2.ppm", out); frame_out(p);
+    tick(150); art_clean();
+    snprintf(p, sizeof p, "%s/chum-preview.ppm", out); frame_out(p);
+    /* 3: a write - the shark feeds: hunting under the keys, blood in the water */
+    art_state(1);
+    append_log("23:24:20 Saving an automatic backup before the first write...");
+    g_busy = 1; g_feed = 2; enable_all(FALSE);
+    srand(5);
+    for (int i = 0; i < 40; i++) spawn_blood();
+    tick(30);
+    g_sh.st = SH_HUNT; g_sh.t = 0; g_sh.x = 560; g_sh.y = 300; g_sh.vx = -7.5f; g_sh.vy = 1.2f; g_sh.tgt = -1; g_sh.bites = 0;
+    for (int i = 0; i < 9; i++) { tick(1); if (g_sh.st != SH_HUNT) g_sh.st = SH_HUNT; }
+    g_sh.jaw = 0.9f; art_clean();
+    snprintf(p, sizeof p, "%s/3.ppm", out); frame_out(p);
+    return 0;
+}
+
 int main(int argc, char **argv) {
     const char *out = argc > 1 ? argv[1] : "build/prev";
     char p[512];
@@ -167,6 +214,7 @@ int main(int argc, char **argv) {
     main_proc(g_mainw, WM_CREATE, 0, 0);
     chum_music_render();
     g_music = 1; g_wav_ready = 1;
+    if (argc > 2 && !strcmp(argv[2], "art")) return art(out);
 
     /* 1: offline, clean logo then a glitch burst */
     tick(40); g_gl_left = 0; g_gl_next = 999;
@@ -190,7 +238,7 @@ int main(int argc, char **argv) {
     { int po = -1, pp = -1; for (int i = 0; i < 128; i++) { if (X98HE_MATRIX[i * 4 + 2] == 0x12) po = i; if (X98HE_MATRIX[i * 4 + 2] == 0x0B) pp = i; }
       ov_add(OV_SWAP, 24, po, pp); tick(10); snprintf(p, sizeof p, "%s_08c_swap.ppm", out); frame_out(p); }
     ov_add(OV_TRANSMIT, 18, 0, 0); tick(8); snprintf(p, sizeof p, "%s_08d_transmit.ppm", out); frame_out(p);
-    tick(30);
+    tick(30); for (int i = 0; i < NOV; i++) g_ov[i].kind = 0;
     g_gl_left = 7; g_gl_pow = 1.0f; srand(5); snprintf(p, sizeof p, "%s_08e_logo_burst.ppm", out); frame_out(p);
     g_gl_left = 0; g_gl_next = 999;
 
@@ -209,7 +257,7 @@ int main(int argc, char **argv) {
     snprintf(p, sizeof p, "%s_03c_header_hunt.ppm", out); frame_out(p);
     main_proc(g_mainw, WM_APP_DONE, 0, 0); g_feed = 0; tick(110);
     snprintf(p, sizeof p, "%s_03d_after.ppm", out); frame_out(p);
-    tick(30);
+    tick(30); g_sh.st = SH_PATROL; g_finx = 240; g_findir = 1;
 
     /* 3b: remaps on the X98HE: O<->P swapped, ABNT2 '/' fix, Caps as LCtrl; swap mode armed on Q */
     { uint8_t m[512]; memcpy(m, X98HE_MATRIX, 512);

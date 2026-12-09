@@ -1,4 +1,4 @@
-"""CHUM logo (minimal heavy wordmark + accent bar) and app icon.
+"""CHUM logo (minimal heavy wordmark, no ornament) and app icon.
 Outputs: res/logo.raw (uint32 w, uint32 h, then premultiplied BGRA rows top-down), preview png, res/chum.ico"""
 import sys, struct, numpy as np
 from PIL import Image, ImageDraw, ImageFont, ImageFilter
@@ -10,7 +10,7 @@ FONT = '/usr/share/fonts/truetype/google-fonts/ofl/archivoblack/ArchivoBlack-Reg
 src = Image.open(ICO_IN); src.load(); src = src.convert('RGBA')
 fin = src.crop((0, 0, src.width, 84)); fin = fin.crop(fin.getbbox())
 
-# ---------------- wordmark: minimal, heavy, upright. One flat colour; CHUM.exe adds the glitch live.
+# ---------------- wordmark: minimal, heavy, upright, one flat colour. CHUM.exe adds analog grain and glitches live.
 MONT = '/usr/share/fonts/truetype/google-fonts/ofl/montserrat/Montserrat[wght].ttf'
 S = 4
 font = ImageFont.truetype(MONT, 96 * S)
@@ -25,16 +25,12 @@ x = 20 * S
 for ch, w_ in zip("CHUM", widths):
     d.text((x, 0), ch, font=font, fill=255); x += w_ + TRACK
 bb = mask.getbbox()
-# a short accent bar under the word: the only ornament
-bar_h = 7 * S; gap = 9 * S
-mask = mask.crop((bb[0], bb[1], bb[2], bb[3] + gap + bar_h))
+mask = mask.crop(bb)
 W, H = mask.size
 m = np.array(mask).astype(np.float32) / 255.0
-m[H - bar_h:, :] = 0
-acc = np.zeros_like(m); acc[H - bar_h:, : int(W * 0.34)] = 1.0
-word = np.array([236, 246, 255], dtype=np.float32); accent = np.array([64, 214, 255], dtype=np.float32)
-rgb = word * m[..., None] + accent * acc[..., None]
-a = np.clip(m + acc, 0, 1)
+word = np.array([236, 246, 255], dtype=np.float32)
+rgb = word * m[..., None]
+a = m
 img = Image.fromarray(np.dstack([rgb, a * 255]).astype(np.uint8), 'RGBA')
 img = img.resize((W // S, H // S), Image.LANCZOS)
 pad = Image.new('RGBA', (img.width + 4, img.height + 4), (0, 0, 0, 0)); pad.alpha_composite(img, (2, 2)); img = pad

@@ -194,7 +194,7 @@ HPEN CreatePen(int, int, COLORREF); HFONT CreateFontA(int, int, int, int, int, D
 COLORREF SetDCBrushColor(HDC, COLORREF); COLORREF SetDCPenColor(HDC, COLORREF); COLORREF SetTextColor(HDC, COLORREF);
 COLORREF SetBkColor(HDC, COLORREF); int SetBkMode(HDC, int); int SetStretchBltMode(HDC, int); BOOL SetBrushOrgEx(HDC, int, int, POINT *);
 int FillRect(HDC, const RECT *, HBRUSH); BOOL Rectangle(HDC, int, int, int, int); BOOL Ellipse(HDC, int, int, int, int);
-BOOL Polygon(HDC, const POINT *, int); BOOL RoundRect(HDC, int, int, int, int, int, int); BOOL BitBlt(HDC, int, int, int, int, HDC, int, int, DWORD);
+BOOL Polygon(HDC, const POINT *, int); BOOL MoveToEx(HDC, int, int, POINT *); BOOL LineTo(HDC, int, int); BOOL RoundRect(HDC, int, int, int, int, int, int); BOOL BitBlt(HDC, int, int, int, int, HDC, int, int, DWORD);
 BOOL StretchBlt(HDC, int, int, int, int, HDC, int, int, int, int, DWORD);
 BOOL AlphaBlend(HDC, int, int, int, int, HDC, int, int, int, int, BLENDFUNCTION);
 BOOL TextOutA(HDC, int, int, LPCSTR, int); BOOL TextOutW(HDC, int, int, LPCWSTR, int);

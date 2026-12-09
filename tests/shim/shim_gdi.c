@@ -7,7 +7,7 @@
 
 enum { O_BMP = 1, O_PEN, O_BRUSH, O_FONT };
 struct shim_obj { int type; int w, h; uint32_t *px; COLORREF c; int null_, dcb, dcp; const shim_font_atlas *fa; int stock; };
-struct shim_dc { struct shim_obj *bmp, *pen, *brush, *font; COLORREF dcbrush, dcpen, text; int bkmode; };
+struct shim_dc { struct shim_obj *bmp, *pen, *brush, *font; COLORREF dcbrush, dcpen, text; int bkmode, cx, cy; };
 
 static struct shim_obj S_NULLBR = { O_BRUSH, 0, 0, 0, 0, 1, 0, 0, 0, 1 }, S_BLACKBR = { O_BRUSH, 0, 0, 0, 0, 0, 0, 0, 0, 1 },
     S_DCBR = { O_BRUSH, 0, 0, 0, 0, 0, 1, 0, 0, 1 }, S_DCPEN = { O_PEN, 0, 0, 0, 0, 0, 0, 1, 0, 1 }, S_BLACKPEN = { O_PEN, 0, 0, 0, 0, 0, 0, 0, 0, 1 };
@@ -104,6 +104,12 @@ BOOL RoundRect(HDC d, int l, int t, int r, int b, int ew, int eh) {
         if (edge) put(d, x, y, p); else if (fillit) put(d, x, y, c);
     }
     return 1;
+}
+BOOL MoveToEx(HDC d, int x, int y, POINT *o) { (void)o; d->cx = x; d->cy = y; return 1; }
+BOOL LineTo(HDC d, int x, int y) {
+    uint32_t p = pen_color(d); int x0 = d->cx, y0 = d->cy, dx = abs(x - x0), dy = -abs(y - y0), sx = x0 < x ? 1 : -1, sy = y0 < y ? 1 : -1, e = dx + dy;
+    for (;;) { put(d, x0, y0, p); if (x0 == x && y0 == y) break; int e2 = 2 * e; if (e2 >= dy) { e += dy; x0 += sx; } if (e2 <= dx) { e += dx; y0 += sy; } }
+    d->cx = x; d->cy = y; return 1;
 }
 BOOL Polygon(HDC d, const POINT *pt, int n) {
     int miny = pt[0].y, maxy = pt[0].y;

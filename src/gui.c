@@ -102,13 +102,14 @@ static int g_hovkey = -1;                 /* art mode: hotspot index; grid mode:
 static int g_selhot[KBART_NHOT];           /* art mode selection */
 static int g_selpos[RY_POS];              /* grid mode selection */
 static int g_hotpos[KBART_NHOT];          /* hotspot -> matrix position (-1 unknown) */
-static HBITMAP g_logo, g_logo_r, g_logo_c; static int g_logo_w, g_logo_h;
+static HBITMAP g_logo, g_logo_r, g_logo_c, g_grain[4]; static int g_logo_w, g_logo_h;
+static float g_meters[8], g_mlevel, g_beatph, g_beat_flash; static int g_beat = -1, g_mg_cool = 0;   /* what the music is doing */
 static HFONT g_fontcap, g_fontcap2;          /* keycap legends */
 static int g_gen_ok = 0;
 enum { MODE_TUNE, MODE_REMAP, MODE_TEST };
 static int g_mode = MODE_TUNE;            /* what clicks on the key map do */
 static int g_drag = 0, g_drag_x, g_drag_y, g_drag_moved = 0;   /* REMAP: dragging a picked key onto another */
-static volatile LONG g_job_err = 0; static int g_last_kind = -1, g_last_kop = 0, g_last_dry = 0;  /* for the music cues */
+static volatile LONG g_job_err = 0; static int g_last_kind = -1, g_last_kop = 0, g_last_dry = 0, g_last_p1 = -1, g_last_p2 = -1;  /* for the music cues */
 typedef struct { short x, y, w, h; } krect;
 static krect g_genr[RY_POS];          /* generated-art key rectangles, unscaled */
 static float g_star[3][60][2];
@@ -290,7 +291,7 @@ static int g_dirty = 0, g_suppress = 0;
 static void start_job(job *j) {
     if (InterlockedCompareExchange(&g_busy, 1, 0)) { free(j); return; }
     j->dry = g_dry;
-    g_last_kind = j->k; g_last_kop = j->kop; g_last_dry = j->dry; InterlockedExchange(&g_job_err, 0);
+    g_last_kind = j->k; g_last_kop = j->kop; g_last_dry = j->dry; g_last_p1 = j->p1; g_last_p2 = j->p2; InterlockedExchange(&g_job_err, 0);
     enable_all(FALSE);
     snprintf(g_status, sizeof g_status, "WORKING");
     if (is_write_job(j->k) || (j->k == J_KEYMAP && j->kop != KM_LIST)) g_feed = j->dry ? 1 : 2;
@@ -475,6 +476,37 @@ static void fx_draw(HDC dc, int ox, int oy) {
     }
     SelectObject(dc, ob);
 }
+
+/* ------------------------------------------------------------------ action animations: each one mirrors its sound */
+enum { OV_SONAR = 1, OV_SCAN, OV_CHARGE, OV_TRANSMIT, OV_KILL, OV_SAVE, OV_REWIND, OV_FAIL, OV_OK, OV_SWAP, OV_KEYPING, OV_BGPING };
+typedef struct { int kind, t, dur, a, b; } ov_t;
+#define NOV 24
+static ov_t g_ov[NOV];
+static uint8_t g_blip[128];                    /* sonar contacts per key position, fading */
+static void ov_add(int kind, int dur, int a, int b) {
+    for (int i = 0; i < NOV; i++) if (!g_ov[i].kind || (kind != OV_KEYPING && kind != OV_BGPING && g_ov[i].kind == kind)) {
+        g_ov[i].kind = kind; g_ov[i].t = 0; g_ov[i].dur = dur; g_ov[i].a = a; g_ov[i].b = b; return;
+    }
+}
+static int ov_any(void) { for (int i = 0; i < NOV; i++) if (g_ov[i].kind) return 1; return 0; }
+static ov_t *ov_get(int kind) { for (int i = 0; i < NOV; i++) if (g_ov[i].kind == kind) return &g_ov[i]; return NULL; }
+static void ov_step(void) {
+    for (int i = 0; i < NOV; i++) if (g_ov[i].kind && ++g_ov[i].t >= g_ov[i].dur) g_ov[i].kind = 0;
+    for (int p = 0; p < 128; p++) if (g_blip[p]) g_blip[p]--;
+}
+static void ring(HDC dc, int cx, int cy, int r, COLORREF c) {
+    if (r <= 0) return;
+    SetDCPenColor(dc, c);
+    HGDIOBJ op = SelectObject(dc, GetStockObject(DC_PEN)), ob = SelectObject(dc, GetStockObject(NULL_BRUSH));
+    Ellipse(dc, cx - r, cy - r, cx + r, cy + r);
+    SelectObject(dc, op); SelectObject(dc, ob);
+}
+static void seg(HDC dc, int x0, int y0, int x1, int y1, COLORREF c) {
+    SetDCPenColor(dc, c); HGDIOBJ op = SelectObject(dc, GetStockObject(DC_PEN));
+    MoveToEx(dc, x0, y0, NULL); LineTo(dc, x1, y1); SelectObject(dc, op);
+}
+#define SONAR RGB(90, 255, 170)
+
 /* god rays: swaying light shafts from the surface; y0..y1 in unscaled window units */
 static void paint_rays(HDC dc, int ox, int oy, int y0, int y1, int skip0, int skip1, int amax) {
     if (g_tw < 0.02f) return;
@@ -553,38 +585,35 @@ static void glitch_tick(void) {
     if (--g_gl_next > 0) return;
     g_gl_left = 3 + rand() % 12;
     g_gl_pow = frand(0.3f, 1.0f) + g_tb * 0.3f;
-    if (g_gl_pow > 0.72f) chum_music_glitch(g_gl_left * 33, g_gl_pow);       /* the music glitches with the logo */
+    if (g_gl_pow > 0.9f && g_mg_cool <= 0 && rand() % 4 == 0) { chum_music_glitch(g_gl_left * 33, g_gl_pow); g_mg_cool = 30 * 60; }   /* rare: at most once a minute */
     g_gl_next = g_tb > 0.2f ? 12 + rand() % 50 : 40 + rand() % 140;
 }
-/* the CHUM logo: clean most of the time, then a random burst of RGB split, displaced / dropped / repeated slices,
- * jitter and stretch. Every burst is different. */
+/* the CHUM wordmark: always a faint film grain; in a burst, analog trouble - heavier grain masked to the letters,
+ * small tracking jitter, brightness flicker and a rolling dark band. Colour split only as a rare 1-px ghost. */
 static void draw_logo(HDC dc, int lx, int ly, int lw, int lh) {
     int sw = g_logo_w, sh = g_logo_h;
-    if (g_gl_left <= 0) {
-        draw_alpha(dc, g_logo, sw, sh, lx, ly, lw, lh, 0, sh, 255);
-        if (rand() % 80 == 0) {                         /* micro-tick: a single slice twitches for one frame */
-            int band = 2 + rand() % 6, sy = rand() % (sh - band), dx = rand() % 13 - 6;
-            draw_alpha(dc, g_logo_c, sw, sh, lx + S(dx), ly + MulDiv(sy, lh, sh), lw, MulDiv(band, lh, sh), sy, band, 200);
-        }
-        return;
-    }
+    int burst = g_gl_left > 0;
     float p = g_gl_pow; if (p > 1.2f) p = 1.2f;
-    int jy = (int)((rand() % 5 - 2) * p), split = S(1 + rand() % (2 + (int)(9 * p)));
-    if (g_logo_r) draw_alpha(dc, g_logo_r, sw, sh, lx - split, ly + jy, lw, lh, 0, sh, 150 + rand() % 90);
-    if (g_logo_c) draw_alpha(dc, g_logo_c, sw, sh, lx + split, ly + jy + (rand() % 3 - 1), lw, lh, 0, sh, 150 + rand() % 90);
-    for (int sy = 0; sy < sh; ) {
-        int band = 2 + rand() % 14; if (sy + band > sh) band = sh - sy;
-        int r = rand() % 100, dx = 0, stretch = 0, src = sy;
-        if (r < 34 * p) dx = (int)((rand() % 51 - 25) * p);
-        else if (r < 42 * p) { sy += band; continue; }            /* dropout */
-        else if (r < 49 * p) stretch = lw / 12;
-        if (rand() % 100 < 7 * p) src = rand() % (sh - band);     /* repeat a row band from elsewhere */
-        draw_alpha(dc, (rand() % 9 == 0 && g_logo_c) ? g_logo_c : g_logo, sw, sh, lx + S(dx) - stretch / 2, ly + jy + MulDiv(sy, lh, sh),
-                   lw + stretch, MulDiv(band, lh, sh), src, band, 255);
-        sy += band;
+    if (!burst) {
+        draw_alpha(dc, g_logo, sw, sh, lx, ly, lw, lh, 0, sh, 255);
+    } else {
+        int jy = rand() % 3 - 1;
+        int fl = 175 + rand() % 81;                                       /* brightness flicker */
+        if (rand() % 7 == 0 && g_logo_c) draw_alpha(dc, g_logo_c, sw, sh, lx + S(1), ly + jy, lw, lh, 0, sh, 50);
+        for (int sy = 0; sy < sh; ) {
+            int band = 3 + rand() % 10; if (sy + band > sh) band = sh - sy;
+            int dx = rand() % 100 < 28 * p ? (int)((rand() % 9 - 4) * p) : 0;   /* tracking jitter, a few px */
+            draw_alpha(dc, g_logo, sw, sh, lx + S(dx), ly + jy + MulDiv(sy, lh, sh), lw, MulDiv(band, lh, sh), sy, band, fl);
+            sy += band;
+        }
+        /* rolling dark band + a thin bright line, travelling down through the burst */
+        int span = lh + S(16), pos = (int)((float)(g_anim % 12) / 12.0f * span) - S(8);
+        afill(dc, lx - S(4), ly + pos, lw + S(8), S(7), C_VOID, 80);
+        afill(dc, lx - S(4), ly + pos + S(7), lw + S(8), 1, C_ICE, 70);
     }
-    for (int k = 0, n = rand() % 3; k < n; k++)              /* hot noise lines */
-        afill(dc, lx + rand() % lw - lw / 6, ly + rand() % lh, lw / 4 + rand() % (lw / 3), S(1), C_ICE, 120 + rand() % 120);
+    /* film grain, masked to the letters: subtle always, heavy in a burst */
+    HBITMAP gr = g_grain[rand() & 3];
+    if (gr) draw_alpha(dc, gr, sw, sh, lx + (rand() & 1), ly + (rand() & 1), lw, lh, 0, sh, burst ? (int)(80 + 60 * p) : 30);
 }
 
 static void paint_header(HDC dc, RECT cr) {
@@ -598,7 +627,7 @@ static void paint_header(HDC dc, RECT cr) {
             int bh = S(14);
             for (int i = -bh; i <= bh; i++) {
                 double t = 1.0 - fabs((double)i) / bh;
-                COLORREF c = mix(C_VOID, k == 1 ? RGB(30, 90, 200) : RGB(10, 50, 140), t * t * 0.55 * idle);
+                COLORREF c = mix(C_VOID, k == 1 ? RGB(30, 90, 200) : RGB(10, 50, 140), t * t * (0.55 + 0.3 * g_beat_flash) * idle);
                 hline(dc, 0, cr.right, cy + i, c);
             }
         }
@@ -619,36 +648,58 @@ static void paint_header(HDC dc, RECT cr) {
             RECT a = { S(x), 0, S(x + 4), S(y) }; fill(dc, a, air);
             RECT l = { S(x), S(y), S(x + 4), S(y) + 1 }; fill(dc, l, line);
         }
-        paint_rays(dc, 0, 0, SURF, HDR_H, 0, 0, 38);
+        paint_rays(dc, 0, 0, SURF, HDR_H, 0, 0, (int)(38 + 26 * g_beat_flash));
         paint_fin(dc);
     }
-    /* logo: clean, with random dynamic glitch bursts */
-    int lw = S(g_logo_w), lh = S(g_logo_h), lx = S(14), ly = S(6);
+    /* wordmark: right side, under the window buttons */
+    int lw = S(g_logo_w), lh = S(g_logo_h), lx = S(WIN_W - 18) - lw, ly = S(30);
     if (g_logo) draw_logo(dc, lx, ly, lw, lh);
-    textA(dc, 22, 110, "-=[ magnetic switch trainer for RY5088 boards  ::  no telemetry  ::  no installer ]=-", C_DIM, g_fontsm);
-    /* right block: link status + target */
+    { RECT sub = { S(560), S(108), S(WIN_W - 18), S(124) }; SelectObject(dc, g_fontsm); SetTextColor(dc, C_DIM); SetBkMode(dc, TRANSPARENT);
+      DrawTextA(dc, "magnetic switch trainer  ::  RY5088  ::  no telemetry, no installer", -1, &sub, DT_RIGHT | DT_TOP | DT_SINGLELINE); }
+    /* left: link status + target */
     int pulse = (g_anim / 6) % 2;
     COLORREF lc = g_busy ? (pulse ? C_ICE : C_ACCENT) : g_state.ok ? (pulse ? C_CYAN : C_ACCENT) : C_DIM;
     const char *stt = g_feed == 2 ? "SHARK FEEDING" : g_feed == 1 ? "PHANTOM FEED (DRY)" : g_busy ? "WORKING" : g_state.ok ? "CHUM IN THE WATER" : "OFFLINE";
     char st[96]; snprintf(st, sizeof st, "LINK %s %s", g_busy ? "::" : (g_state.ok ? ">>" : "--"), stt);
-    RECT dot = R(758, 47, 8, 8); fill(dc, dot, lc);
-    textA(dc, 772, 42, st, lc, g_fontb);
+    RECT dot = R(22, 32, 8, 8); fill(dc, dot, lc);
+    textA(dc, 36, 27, st, lc, g_fontb);
     char b[160];
     if (g_state.ok) {
-        snprintf(b, sizeof b, "TARGET  %.40s", g_state.model); textA(dc, 600, 80, b, C_ICE, g_font);
+        snprintf(b, sizeof b, "TARGET  %.34s", g_state.model); textA(dc, 22, 48, b, C_ICE, g_font);
         snprintf(b, sizeof b, "ID %lu  FW %04X  %.3fmm/step  %s", (unsigned long)g_state.id, g_state.usb, g_state.step ? 1.0 / g_state.step : 0.0,
-                 g_state.fam == 'Y' ? "READ-ONLY (YC500)" : g_state.known ? "SUPPORTED" : "GENERIC");
-        textA(dc, 600, 96, b, C_TEXT, g_fontsm);
+                 g_state.fam == 'Y' ? "READ-ONLY" : g_state.known ? "SUPPORTED" : "GENERIC");
+        textA(dc, 22, 66, b, C_TEXT, g_fontsm);
     } else {
-        snprintf(b, sizeof b, "TARGET  none  //  %d boards known", ry_catalogue_count()); textA(dc, 600, 80, b, C_DIM, g_font);
-        textA(dc, 600, 96, "plug in by USB cable, then establish link", C_DIM, g_fontsm);
+        snprintf(b, sizeof b, "TARGET  none  //  %d boards known", ry_catalogue_count()); textA(dc, 22, 48, b, C_DIM, g_font);
+        textA(dc, 22, 66, "plug in by USB cable, then establish link", C_DIM, g_fontsm);
+    }
+    /* middle: the music's layers, live - you can see the score change with what you do */
+    {
+        static const char *LBL[8] = { "BASS", "HATS", "DRUM", "CHRD", "PAD", "LEAD", "FEED", "SONR" };
+        int x0 = 352, y0 = 26, colw = 30, gapx = 5, nseg = 12, segh = 5;
+        for (int c = 0; c < 8; c++) {
+            float v = g_meters[c]; if (v > 1) v = 1;
+            int lit = (int)(v * nseg + 0.5f);
+            for (int k = 0; k < nseg; k++) {
+                RECT sr = R(x0 + c * (colw + gapx), y0 + (nseg - 1 - k) * (segh + 1), colw, segh);
+                COLORREF on = k >= 10 ? RGB(255, 90, 90) : k >= 7 ? mix(C_CYAN, C_ICE, 0.6) : C_CYAN;
+                if (c == 6) on = k >= 7 ? RGB(255, 70, 70) : RGB(220, 40, 52);
+                if (c == 7) on = SONAR;
+                fill(dc, sr, k < lit ? on : mix(C_VOID, C_BORDER2, 0.6));
+            }
+            RECT lr = R(x0 + c * (colw + gapx) - 4, y0 + nseg * (segh + 1) + 2, colw + 8, 12);
+            SelectObject(dc, g_fontsm); SetTextColor(dc, lit ? C_TEXT : C_DIM); SetBkMode(dc, TRANSPARENT);
+            DrawTextA(dc, LBL[c], -1, &lr, DT_CENTER | DT_TOP | DT_SINGLELINE);
+        }
+        /* beat lamp */
+        RECT bl = R(x0 - 18, y0, 8, 8); fill(dc, bl, mix(C_DEEP, C_HOT, g_beat_flash));
     }
     hline(dc, 0, cr.right, h.bottom - 1, C_BORDER);
 }
 
 /* ------------------------------------------------------------------ INFO line + sine scroller */
 static const char SCROLL[] =
-    "      CHUM v1.7 ... the keyboard tuner that never phones home, mostly because it has nobody to call ... "
+    "      CHUM v1.8 ... the keyboard tuner that never phones home, mostly because it has nobody to call ... "
     "link up and the bait hits the water, write and the shark eats ... "
     "rapid trigger * actuation * dead zones * 8 kHz polling, because 1 kHz was clearly what was holding your aim back ... "
     "no telemetry, no installer, no updater, no autostart, no cloud account, no 'experience' ... "
@@ -963,6 +1014,98 @@ static void paint_map(HDC dc, RECT r) {
             RoundRect(dc, g.left, g.top, g.right, g.bottom, S(10), S(10)); SelectObject(dc, op); SelectObject(dc, ob);
         }
     }
+    /* action animations */
+    {
+        int cx = r.right / 2, cy = (r.bottom - S(22)) / 2;
+        ov_t *o;
+        if ((o = ov_get(OV_SONAR))) {               /* SNIFF: a sonar scope over the keyboard */
+            double ang = o->t * 0.11;
+            for (int k = 1; k <= 4; k++) ring(dc, cx, cy, S(40 * k), mix(C_VOID, SONAR, 0.22));
+            seg(dc, cx - S(170), cy, cx + S(170), cy, mix(C_VOID, SONAR, 0.18)); seg(dc, cx, cy - S(150), cx, cy + S(150), mix(C_VOID, SONAR, 0.18));
+            for (int i = 0; i < 16; i++) {
+                double a2 = ang - i * 0.04;
+                seg(dc, cx, cy, cx + (int)(cos(a2) * S(175)), cy + (int)(sin(a2) * S(175)), mix(C_VOID, SONAR, 0.75 * (1.0 - i / 16.0)));
+            }
+            for (int k = 0; k < key_count(); k++) {          /* keys light up as contacts when the sweep passes */
+                int p = key_pos(k); if (p < 0 || !key_exists(k)) continue;
+                RECT kr = key_rect(k); int kx = (kr.left + kr.right) / 2, ky = (kr.top + kr.bottom) / 2;
+                double ka = atan2(ky - cy, kx - cx), d = fmod(ang - ka + 6 * 6.283185, 6.283185);
+                if (d < 0.12 && hypot(kx - cx, ky - cy) < S(175) && (p * 7 + o->t / 20) % 5 == 0) g_blip[p] = 40;
+                if (g_blip[p]) { int rr = S(3) + (40 - g_blip[p]) / 6; afill(dc, kx - S(3), ky - S(3), S(6), S(6), SONAR, g_blip[p] * 6); ring(dc, kx, ky, rr, mix(C_VOID, SONAR, g_blip[p] / 40.0)); }
+            }
+            for (int e = 0; e < 3; e++) {                    /* the ping and its echoes, matching the sound */
+                int te = o->t - e * 13; if (te < 0 || te > 40) continue;
+                ring(dc, cx, cy, S(te * 9), mix(C_VOID, SONAR, (1.0 - te / 40.0) * (1.0 - e * 0.3)));
+            }
+            SelectObject(dc, g_fontsm); SetTextColor(dc, SONAR); SetBkMode(dc, TRANSPARENT);
+            TextOutA(dc, S(14), S(10), "SONAR :: LISTENING", 18);
+        }
+        if ((o = ov_get(OV_SCAN))) {                /* READ BACK: a scan line sweeps down; keys flash as it passes */
+            int y = (int)((r.bottom - S(22)) * (float)o->t / o->dur);
+            for (int g = 1; g <= 6; g++) afill(dc, 0, y - S(4) * g, r.right, S(4), C_CYAN, 34 - g * 5);
+            afill(dc, 0, y, r.right, S(2), C_ICE, 220);
+            for (int k = 0; k < key_count(); k++) {
+                if (!key_exists(k)) continue;
+                RECT kr = key_rect(k);
+                if (abs((kr.top + kr.bottom) / 2 - y) < S(14)) afill(dc, kr.left + 2, kr.top + 2, kr.right - kr.left - 4, kr.bottom - kr.top - 4, C_ICE, 90);
+            }
+        }
+        if ((o = ov_get(OV_CHARGE))) {              /* INJECT: the frame charges up, then discharges into the keys */
+            float f = (float)o->t / o->dur; int per = 2 * (r.right + r.bottom - S(22)), run = (int)(per * f), bh = r.bottom - S(22);
+            int t1 = run < r.right ? run : r.right; afill(dc, 0, 0, t1, S(3), C_HOT, 230);
+            if (run > r.right) { int t2 = run - r.right < bh ? run - r.right : bh; afill(dc, r.right - S(3), 0, S(3), t2, C_HOT, 230); }
+            if (run > r.right + bh) { int t3 = run - r.right - bh < r.right ? run - r.right - bh : r.right; afill(dc, r.right - t3, bh - S(3), t3, S(3), C_HOT, 230); }
+            if (run > 2 * r.right + bh) { int t4 = run - 2 * r.right - bh; afill(dc, 0, bh - t4, S(3), t4, C_HOT, 230); }
+            if (o->t > o->dur - 4) afill(dc, 0, 0, r.right, bh, C_ICE, 30 * (o->dur - o->t));
+        }
+        if ((o = ov_get(OV_TRANSMIT))) {            /* TRANSMIT: a colour wave washes across the keys */
+            float f = (float)o->t / o->dur * 1.4f - 0.2f;
+            for (int k = 0; k < key_count(); k++) {
+                if (!key_exists(k)) continue;
+                RECT kr = key_rect(k);
+                float ph = ((kr.left + kr.right) / 2.0f / r.right + (kr.top + kr.bottom) / 2.0f / r.bottom) * 0.5f;
+                if (fabsf(ph - f) < 0.07f) afill(dc, kr.left + 2, kr.top + 2, kr.right - kr.left - 4, kr.bottom - kr.top - 4, cycle(k * 5 + o->t * 9), 150);
+            }
+        }
+        if ((o = ov_get(OV_SAVE))) {                /* BACKUP: a square closes in on the board, "SAVED" */
+            float f = (float)o->t / o->dur; int hw = (int)(r.right / 2 * (1.0f - f)) + S(40), hh2 = (int)((r.bottom - S(22)) / 2 * (1.0f - f)) + S(16);
+            RECT q = { cx - hw, cy - hh2, cx + hw, cy + hh2 }; frame(dc, q, mix(C_VOID, C_ICE, 1.0 - f * 0.5));
+            if (o->t > 8) { SelectObject(dc, g_fontb); SetTextColor(dc, mix(C_VOID, C_ICE, 1.0 - f * 0.6)); SetBkMode(dc, TRANSPARENT);
+                RECT tr = { cx - S(60), cy - S(10), cx + S(60), cy + S(10) }; DrawTextA(dc, "BACKUP SAVED", -1, &tr, DT_CENTER | DT_VCENTER | DT_SINGLELINE); }
+        }
+        if ((o = ov_get(OV_REWIND))) {              /* RESTORE: VHS rewind streaks */
+            srand((unsigned)o->t * 7919u);
+            for (int i = 0; i < 9; i++) { int y = rand() % (r.bottom - S(22)), len = S(60) + rand() % S(200), x = r.right - ((o->t * S(70) + i * S(97)) % (r.right + len));
+                afill(dc, x, y, len, S(2), C_ICE, 120); }
+            srand((unsigned)GetTickCount());
+            SelectObject(dc, g_fontb); SetTextColor(dc, C_ICE); SetBkMode(dc, TRANSPARENT); TextOutA(dc, S(14), S(10), "<< REWIND", 9);
+        }
+        if ((o = ov_get(OV_OK))) {                  /* success: a ripple from the middle */
+            int rr = S(o->t * 14); ring(dc, cx, cy, rr, mix(C_VOID, RGB(80, 255, 140), 1.0 - (float)o->t / o->dur)); ring(dc, cx, cy, rr / 2, mix(C_VOID, RGB(80, 255, 140), 0.6 * (1.0 - (float)o->t / o->dur)));
+        }
+        if ((o = ov_get(OV_FAIL))) afill(dc, 0, 0, r.right, r.bottom, RGB(255, 30, 40), 12 * (o->dur - o->t));
+        if ((o = ov_get(OV_SWAP))) {                /* swap: an arc between the two keys */
+            RECT a1 = { 0 }, a2 = { 0 }; int f1 = 0, f2 = 0;
+            for (int k = 0; k < key_count(); k++) { if (key_pos(k) == o->a) { a1 = key_rect(k); f1 = 1; } if (key_pos(k) == o->b) { a2 = key_rect(k); f2 = 1; } }
+            if (f1 && f2) {
+                int x1 = (a1.left + a1.right) / 2, y1 = (a1.top + a1.bottom) / 2, x2 = (a2.left + a2.right) / 2, y2 = (a2.top + a2.bottom) / 2;
+                float fr = (float)o->t / o->dur; int steps = 24, lift = S(50) + abs(x2 - x1) / 4;
+                for (int i = 0; i < steps; i++) {
+                    float u0 = (float)i / steps, u1 = (float)(i + 1) / steps; if (u0 > fr * 1.6f) break;
+                    int px0 = x1 + (int)((x2 - x1) * u0), py0 = y1 + (int)((y2 - y1) * u0) - (int)(lift * 4 * u0 * (1 - u0));
+                    int px1 = x1 + (int)((x2 - x1) * u1), py1 = y1 + (int)((y2 - y1) * u1) - (int)(lift * 4 * u1 * (1 - u1));
+                    seg(dc, px0, py0, px1, py1, mix(C_VOID, RGB(255, 186, 40), 1.0 - fr * 0.7));
+                }
+                afill(dc, a1.left + 2, a1.top + 2, a1.right - a1.left - 4, a1.bottom - a1.top - 4, RGB(255, 186, 40), (int)(120 * (1 - fr)));
+                afill(dc, a2.left + 2, a2.top + 2, a2.right - a2.left - 4, a2.bottom - a2.top - 4, RGB(255, 186, 40), (int)(120 * (1 - fr)));
+            }
+        }
+        for (int i = 0; i < NOV; i++) if (g_ov[i].kind == OV_KEYPING) {   /* key test: a ripple where you pressed */
+            for (int k = 0; k < key_count(); k++) if (key_pos(k) == g_ov[i].a) {
+                RECT kr = key_rect(k); ring(dc, (kr.left + kr.right) / 2, (kr.top + kr.bottom) / 2, S(6 + g_ov[i].t * 3), mix(C_VOID, C_HOT, 1.0 - (float)g_ov[i].t / g_ov[i].dur));
+            }
+        }
+    }
     /* dragging a picked key: a ghost cap follows the cursor */
     if (g_drag && g_drag_moved && g_swap_from >= 0) {
         RECT gr = { g_drag_x - S(18), g_drag_y - S(14), g_drag_x + S(18), g_drag_y + S(14) };
@@ -1104,6 +1247,7 @@ static void kt_key(int down, int vk, LPARAM lp) {
             }
             g_kt_down[p] = 1; g_kt_seen[p] = 1; g_kt_flash[p] = 14;
             chum_music_note(p / 6 + (5 - p % 6) * 2);                /* every key is a note */
+            ov_add(OV_KEYPING, 10, p, 0);
             RECT kr = { 0 };
             for (int k = 0; k < key_count(); k++) if (key_pos(k) == p) { kr = key_rect(k); break; }
             float cx = MAP_X + MulDiv((kr.left + kr.right) / 2, 96, g_dpi), cy = MAP_Y + MulDiv((kr.top + kr.bottom) / 2, 96, g_dpi);
@@ -1196,7 +1340,9 @@ static LRESULT CALLBACK map_proc(HWND h, UINT m, WPARAM w, LPARAM l) {
         PAINTSTRUCT ps; HDC dc = BeginPaint(h, &ps); RECT r; GetClientRect(h, &r);
         HDC mem = CreateCompatibleDC(dc); HBITMAP bm = CreateCompatibleBitmap(dc, r.right, r.bottom); HGDIOBJ ob = SelectObject(mem, bm);
         paint_map(mem, r);
-        BitBlt(dc, 0, 0, r.right, r.bottom, mem, 0, 0, SRCCOPY);
+        { ov_t *f = ov_get(OV_FAIL); int sx = f ? (int)(sin(f->t * 2.6) * S(5) * (1.0 - (float)f->t / f->dur)) : 0;
+          if (sx) { RECT bg = r; fill(dc, bg, C_VOID); }
+          BitBlt(dc, sx, 0, r.right, r.bottom, mem, 0, 0, SRCCOPY); }
         SelectObject(mem, ob); DeleteObject(bm); DeleteDC(mem); EndPaint(h, &ps); return 0; }
     case WM_ERASEBKGND: return 1;
     case WM_MOUSEMOVE: {
@@ -1898,10 +2044,10 @@ static void on_command(int id, int code) {
         if (chum_pick_colour(&c)) { g_color = c; g_rainbow = 0; InvalidateRect(GetDlgItem(g_main, ID_SPECTRUM), NULL, FALSE); }
         break; }
     case ID_CONNECT: sfx(g_state.ok ? SND_CLICK : SND_CONNECT, 0); j = (job *)calloc(1, sizeof *j); j->k = g_state.ok ? J_DISCONNECT : J_CONNECT; start_job(j); return;
-    case ID_READ: sfx(SND_READ, 0); j = (job *)calloc(1, sizeof *j); j->k = J_READ; start_job(j); return;
+    case ID_READ: sfx(SND_READ, 0); ov_add(OV_SCAN, 14, 0, 0); j = (job *)calloc(1, sizeof *j); j->k = J_READ; start_job(j); return;
     case ID_INJECT: {
         if (!g_dirty) { sfx(SND_OFF, -7); append_log("nothing changed in the MAGNETIC panel - edit a value first."); return; }
-        sfx(SND_INJECT, 0);
+        sfx(SND_INJECT, 0); ov_add(OV_CHARGE, 16, 0, 0);
         j = (job *)calloc(1, sizeof *j); j->k = J_INJECT; j->dirty = g_dirty;
         build_keyspec(j->keys, sizeof j->keys);
         j->act = edit_val(g_edit[0]); j->rel = edit_val(g_edit[1]); j->rtp = edit_val(g_edit[2]); j->rtr = edit_val(g_edit[3]);
@@ -1915,7 +2061,7 @@ static void on_command(int id, int code) {
         if (!confirm(m)) { free(j); return; }
         start_job(j); return; }
     case ID_TRANSMIT: {
-        sfx(SND_TRANSMIT, 0);
+        sfx(SND_TRANSMIT, 0); ov_add(OV_TRANSMIT, 18, 0, 0);
         j = (job *)calloc(1, sizeof *j); j->k = J_TRANSMIT;
         j->led = g_state.led;
         j->led.mode = LMODES[g_lmodesel];
@@ -1925,13 +2071,14 @@ static void on_command(int id, int code) {
         j->led.r = GetRValue(g_color); j->led.g = GetGValue(g_color); j->led.b = GetBValue(g_color);
         if (!confirm("Change the lighting.")) { free(j); return; }
         start_job(j); return; }
-    case ID_SNIFF: sfx(SND_SNIFF, 0); j = (job *)calloc(1, sizeof *j); j->k = J_SNIFF; snprintf(g_sniff, sizeof g_sniff, "listening - type now"); start_job(j); return;
+    case ID_SNIFF: sfx(SND_SNIFF, 0); ov_add(OV_SONAR, 170, 0, 0); memset(g_blip, 0, sizeof g_blip); j = (job *)calloc(1, sizeof *j); j->k = J_SNIFF; snprintf(g_sniff, sizeof g_sniff, "listening - type now"); start_job(j); return;
     case ID_KILL:
-        sfx(SND_KILL, 0);
+        sfx(SND_KILL, 0); ov_add(OV_KILL, 9, 0, 0);
         if (!confirm("Turn the analog key-travel stream OFF (command 0x1B 00).")) return;
         j = (job *)calloc(1, sizeof *j); j->k = J_KILL; start_job(j); return;
     case ID_BACKUP: case ID_RESTORE: {
         sfx(id == ID_BACKUP ? SND_BACKUP : SND_RESTORE, 0);
+        if (id == ID_RESTORE) ov_add(OV_REWIND, 18, 0, 0);
         char path[MAX_PATH] = "";
         if (id == ID_BACKUP) { time_t t = time(NULL); struct tm *tm = localtime(&t);
             snprintf(path, sizeof path, "chum-backup-%lu-%04d%02d%02d-%02d%02d.txt", (unsigned long)g_state.id, tm->tm_year + 1900, tm->tm_mon + 1, tm->tm_mday, tm->tm_hour, tm->tm_min); }
@@ -2002,6 +2149,19 @@ static void paint_all(HDC dc, RECT cr) {
     /* underwater layer over the panels (behind the controls): faint light shafts, bubbles, chum, blood */
     paint_rays(dc, 0, 0, HDR_H, 470, MAP_Y, MAP_Y + KBART_H, 16);
     fx_draw(dc, 0, 0);
+    for (int i = 0; i < NOV; i++) if (g_ov[i].kind == OV_BGPING) {     /* the score's sonar ping rings out from the fin */
+        float f = (float)g_ov[i].t / g_ov[i].dur;
+        ring(dc, S(g_ov[i].a), S(SURF + 4), S((int)(f * 520)), mix(C_PANEL, SONAR, 0.30 * (1 - f)));
+        ring(dc, S(g_ov[i].a), S(SURF + 4), S((int)(f * 360)), mix(C_PANEL, SONAR, 0.18 * (1 - f)));
+    }
+    { ov_t *o = ov_get(OV_KILL);
+      if (o) {                                      /* KILL STREAM: a bolt across the window, a white flash */
+          afill(dc, 0, 0, cr.right, cr.bottom, C_HOT, 22 * (o->dur - o->t));
+          srand(4242u + (unsigned)o->t / 2); int x = 0, y = S(20 + rand() % 60);
+          while (x < cr.right) { int nx = x + S(20 + rand() % 40), ny = y + S(rand() % 41 - 20); if (ny < S(4)) ny = S(4); if (ny > S(HDR_H - 4)) ny = S(HDR_H - 4);
+              seg(dc, x, y, nx, ny, C_HOT); seg(dc, x, y + 1, nx, ny + 1, C_CYAN); x = nx; y = ny; }
+          srand((unsigned)GetTickCount());
+      } }
     paint_bottom(dc, cr);
     frame(dc, cr, C_BORDER);
 }
@@ -2011,7 +2171,7 @@ static LRESULT CALLBACK main_proc(HWND h, UINT m, WPARAM w, LPARAM l) {
     case WM_CREATE: {
         g_main = h;
         mkbtn(h, ID_HELP, 862, 6, 28, 20); mkbtn(h, ID_MUSIC, 894, 6, 40, 20); mkbtn(h, ID_MIN, 938, 6, 24, 20); mkbtn(h, ID_CLOSE, 966, 6, 24, 20);
-        mkbtn(h, ID_CONNECT, 600, 36, 150, 30);
+        mkbtn(h, ID_CONNECT, 22, 90, 168, 28);
         g_map = CreateWindowA("ChumMap", "", WS_CHILD | WS_VISIBLE, S(MAP_X), S(MAP_Y), S(KBART_W), S(KBART_H), h, (HMENU)ID_MAP, g_inst, NULL);
         /* mode tabs, then the buttons for the current mode */
         mkbtn(h, ID_MODE_TUNE, 28, 476, 80, 24); mkbtn(h, ID_MODE_REMAP, 112, 476, 80, 24); mkbtn(h, ID_KEYTEST, 196, 476, 80, 24);
@@ -2062,6 +2222,16 @@ static LRESULT CALLBACK main_proc(HWND h, UINT m, WPARAM w, LPARAM l) {
         chum_music_state(g_feed ? MS_FEEDING : g_mode == MODE_TEST ? MS_TEST : g_mode == MODE_REMAP ? MS_SNEAK : g_state.ok ? MS_LINKED : MS_OFFLINE);
         chum_music_muffle(GetForegroundWindow() != h || IsIconic(h));
         chum_music_water(g_tw); chum_music_blood(g_tb);
+        { int bt; chum_music_meters(g_meters, &g_mlevel, &g_beatph, &bt);
+          g_beat_flash *= 0.82f;
+          if (bt != g_beat) {
+              if (g_beat >= 0 && g_meters[2] + g_meters[6] > 0.08f) g_beat_flash = 1.0f;
+              if (bt % 8 == 0 && g_meters[7] > 0.06f && g_tw > 0.5f) ov_add(OV_BGPING, 45, (int)g_finx, 0);   /* the music's sonar ping, seen */
+              g_beat = bt;
+          } }
+        if (g_mg_cool > 0) g_mg_cool--;
+        ov_step();
+        if (ov_any()) InvalidateRect(g_map, NULL, FALSE);
         if (g_kt) { int any = 0; for (int p = 0; p < RY_POS; p++) if (g_kt_flash[p] > 0) { g_kt_flash[p]--; any = 1; } if (any) InvalidateRect(g_map, NULL, FALSE); }
         int themed = g_tw > 0 || g_tb > 0 || g_fx_alive;
         if (themed) { InvalidateRect(h, NULL, FALSE); InvalidateRect(g_map, NULL, FALSE); }
@@ -2110,10 +2280,13 @@ static LRESULT CALLBACK main_proc(HWND h, UINT m, WPARAM w, LPARAM l) {
         return 0; }
     case WM_APP_DONE:
         InterlockedExchange(&g_busy, 0);
-        if (g_last_kind == J_KEYMAP || is_write_job(g_last_kind)) {
-            if (g_job_err) chum_music_sting(ST_FAIL);
-            else if (!g_last_dry && g_last_kind == J_KEYMAP && g_last_kop == KM_SWAP) chum_music_sting(ST_SWAP);
-            else if (!g_last_dry && !(g_last_kind == J_KEYMAP && g_last_kop == KM_LIST)) chum_music_sting(ST_OK);
+        if (g_last_kind == J_KEYMAP || is_write_job(g_last_kind) || g_last_kind == J_BACKUP) {
+            int listing = g_last_kind == J_KEYMAP && g_last_kop == KM_LIST, swap = g_last_kind == J_KEYMAP && g_last_kop == KM_SWAP;
+            if (g_job_err) { chum_music_sting(ST_FAIL); ov_add(OV_FAIL, 12, 0, 0); }
+            else if (g_last_kind == J_BACKUP) ov_add(OV_SAVE, 26, 0, 0);                 /* its chime already played */
+            else if (g_last_dry || listing) { }
+            else if (swap) { chum_music_sting(ST_SWAP); ov_add(OV_SWAP, 24, g_last_p1, g_last_p2); }
+            else { chum_music_sting(ST_OK); ov_add(OV_OK, 22, 0, 0); }
         } else if (g_last_kind == J_CONNECT && g_job_err && !g_state.ok) chum_music_sting(ST_FAIL);
         g_feed = 0;                                                   /* blood lingers for g_feed_hold frames */
         InvalidateRect(GetDlgItem(h, ID_CONNECT), NULL, FALSE);
@@ -2145,6 +2318,19 @@ static void load_resources(void) {
         bi.bmiHeader.biPlanes = 1; bi.bmiHeader.biBitCount = 32; bi.bmiHeader.biCompression = BI_RGB;
         void *bits; g_logo = CreateDIBSection(NULL, &bi, DIB_RGB_COLORS, &bits, NULL, 0);
         if (g_logo) { memcpy(bits, p + 8, (size_t)w * hh * 4); g_logo_w = (int)w; g_logo_h = (int)hh; }
+        /* four film-grain frames masked to the letters (premultiplied white specks) */
+        for (int gi = 0; gi < 4 && g_logo; gi++) {
+            uint32_t *gb; g_grain[gi] = make_dib((int)w, (int)hh, &gb);
+            if (!g_grain[gi]) continue;
+            const uint8_t *src = p + 8; uint32_t seed = 0x9E3779B9u * (uint32_t)(gi + 1);
+            for (size_t i = 0; i < (size_t)w * hh; i++) {
+                seed ^= seed << 13; seed ^= seed >> 17; seed ^= seed << 5;
+                uint32_t A_ = src[i * 4 + 3], r = seed & 255, ga = (r > 150 ? (r - 150) * 255 / 105 : 0) * A_ / 255;
+                uint32_t dark = (seed >> 9) & 1;            /* half the specks dark, half bright */
+                uint32_t v = dark ? 0 : ga;
+                gb[i] = v | (v << 8) | (v << 16) | (ga << 24);
+            }
+        }
         /* red and cyan ghosts for the RGB-split glitch (premultiplied: luminance <= alpha) */
         uint32_t *rb, *cb; g_logo_r = make_dib((int)w, (int)hh, &rb); g_logo_c = make_dib((int)w, (int)hh, &cb);
         if (g_logo && g_logo_r && g_logo_c) {

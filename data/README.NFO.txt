@@ -5,7 +5,7 @@
   ╚██████╗██║  ██║╚██████╔╝██║ ╚═╝ ██║
    ╚═════╝╚═╝  ╚═╝ ╚═════╝ ╚═╝     ╚═╝
 
-        C H U M   v1.7   ::   magnetic switch trainer for RY5088 keyboards
+        C H U M   v1.8   ::   magnetic switch trainer for RY5088 keyboards
         ─────────────────────────────────────────────────────────────────
         chum (n.): the bloody bait thrown in the water to pull sharks in.
         this one is for the Attack Shark crowd... and 500+ other boards.
@@ -41,11 +41,15 @@
                  PHANTOM FEED, means the write is a DRY RUN simulation.
  [ CUT THE LINE ] closes the USB channel; the water clears back to blue.
  SOUND [♫] ..... music + sounds (default, 25%) -> sounds only -> silent.
-                 the tune plays what the screen shows: dry cracktro while
-                 offline, UNDERWATER (filtered, wobbling, bubbles) once
-                 linked, crushed and throbbing while a write feeds the
-                 shark, and it stutters when the logo glitches.
-                 every button has its own sound; TEST keys play notes.
+                 the tune, "Depth Charge", plays what the screen shows:
+                 dry cracktro while offline, UNDERWATER (filtered,
+                 wobbling, bubbles) once linked, crushed and throbbing
+                 while a write feeds the shark. the meter in the middle
+                 of the header shows each layer of the score, live.
+                 every button has a sound AND an animation: SNIFF puts a
+                 sonar scope on the map, READ BACK scans it, a swap
+                 draws an arc, a failed write shakes it. TEST keys play
+                 notes. a rare big logo glitch makes the music stutter.
                  the note button in the top bar toggles it.
 
 ╔══════════════════════════════════════════════════════════════════════════╗

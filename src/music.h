@@ -1,4 +1,5 @@
 /* music.h - CHUM's adaptive score and interface sounds (see music.c) */
+/* layer meter order: bass, hats, drums, chords, pad, lead, feed, sonar */
 #ifndef CHUM_MUSIC_H
 #define CHUM_MUSIC_H
 #include <stdint.h>
@@ -25,6 +26,7 @@ void chum_music_glitch(int ms, float power);   /* the logo just glitched: stutte
 void chum_music_sting(int s);
 void chum_music_sfx(int s, int semis);         /* interface sound, optionally transposed */
 void chum_music_note(int idx);                 /* key-test: one bleep (index into a pentatonic) */
+void chum_music_meters(float meters[8], float *level, float *beat_phase, int *beat);   /* what is playing right now */
 #ifdef _WIN32
 int  chum_music_start(void);                   /* render + open waveOut + mixer thread */
 void chum_music_stop(void);

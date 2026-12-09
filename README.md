@@ -1,4 +1,4 @@
-# CHUM v1.7
+# CHUM v1.8
 <p align="center">
   <img src="docs/1.png">
   <img src="docs/2.png">
@@ -23,7 +23,9 @@ There's no installer, internet access, updater, autostart, background process or
 ## The window, piece by piece
 
 ### Header
-- **CHUM logo:** clean most of the time, with random glitch bursts (RGB split, slice shifts, dropouts). Every burst is different, and they come faster while the shark is feeding.
+- **Layout:** link status and target on the left, the **live music meter** in the middle, the CHUM wordmark on the right under the window buttons.
+- **CHUM wordmark:** flat, bold, with a faint film grain. Now and then it hits analog trouble: heavier grain, a few pixels of tracking jitter, brightness flicker and a rolling dark band. Bursts come faster while the shark is feeding.
+- **Music meter:** eight segmented columns, one per layer of the score (BASS, HATS, DRUM, CHRD, PAD, LEAD, FEED, SONR), plus a beat lamp. You can watch the arrangement change as you link, write, switch tabs or test keys.
 - **The tank (the background tells you the link state):**
 
   | Colour | Status line | Meaning |
@@ -42,7 +44,7 @@ There's no installer, internet access, updater, autostart, background process or
   - Once linked, the button becomes **[ CUT THE LINE ]**. It closes the USB channel and the tank goes back to blue. Nothing is written.
 - **[?]:** README.NFO, the full guide.
 - **[♫]:** sound. Click to cycle **music + interface sounds** (default, 25% volume) → **sounds only** → **silent**. Everything is synthesised in code at startup: no files, no samples, no network.
-  - **The tune** is CHUM's original melody, arranged as an old-school tracker / keygen piece. It has a pulse-wave lead with vibrato and echo, fast tracker arpeggios, a pumping octave bass, a PWM pad, chip bells and noise drums.
+  - **The tune, "Depth Charge",** is an original D-major piece at 136 BPM in the old-school tracker / keygen style. It has a resonant filter bass with slides and accents, a PWM pulse lead with vibrato and a dotted echo, chip chords, an FM bell, a pad, noise drums and a sonar ping layer.
   - **It plays what the screen shows:**
 
   | On screen | In your ears |
@@ -51,34 +53,36 @@ There's no installer, internet access, updater, autostart, background process or
   | Link up: the bait hits the water | A splash, a burst of bubbles, the upward "cracked!" arp, then the full band. |
   | Linked: teal, underwater | The whole mix goes **underwater**: a slowly sweeping low-pass, a wobbling chorus, and bubbles blooping up through it. |
   | Writing: red, the shark feeds | A bite (snap, thud, crunch), then four-on-the-floor and a riser. The mix saturates, bit-crushes and **throbs at the same rate as the red pulse**. |
-  | The logo glitches | The music stutters and crushes for the length of the burst. |
+  | A big logo glitch (rare, at most once a minute) | A short stutter. |
+  | The score's sonar ping | A sonar ring rolls out from the fin in the background. |
+  | Drums on the beat | The copper bars and light shafts pulse with them. |
   | REMAP tab | Bells and bass, tiptoeing. |
   | TEST tab | A quiet bed; **every key you press plays a note** in key. |
   | Write OK / swap / failed | Two bleeps / a blip-blop / a buzzy "access denied" drop. |
   | Cut the line / quit | A power-down dive while the water drains. |
   | CHUM not focused, or a prompt open | Muffled and quieter. |
 
-  - **Every button has its own sound:**
+  - **Every button has its own sound, and the actions have a matching animation:**
 
-  | Button | Sound |
-  |---|---|
-  | ESTABLISH LINK | The throw (whoosh). |
-  | SNIFF | A sonar ping. |
-  | INJECT | A charge-up. |
-  | READ BACK | A scan. |
-  | TRANSMIT | A modem chirp. |
-  | KILL STREAM | A zap. |
-  | BACKUP / RESTORE | A save chime / a rewind. |
-  | Toggles | Up / down. |
-  | Cyclers and sliders | Step in pitch. |
-  | Tabs | A tab blip. |
-  | Picking and dropping keys in REMAP | A pluck up / a pluck down. |
+  | Button | Sound | On screen |
+  |---|---|---|
+  | ESTABLISH LINK | The throw (whoosh). | The bait drops into the water. |
+  | SNIFF | A sonar ping with two echoes. | A radar scope over the key map: range rings, a rotating sweep, ping rings in time with the echoes, and keys blipping as contacts. |
+  | INJECT | A charge-up. | Current runs around the map's frame, then discharges. |
+  | READ BACK | A scan. | A scan line sweeps down; keys flash as it passes. |
+  | TRANSMIT | A modem chirp. | A colour wave washes across the keys. |
+  | KILL STREAM | A zap. | A lightning bolt across the header and a white flash. |
+  | BACKUP / RESTORE | A save chime / a rewind. | A frame closes in with "BACKUP SAVED" / VHS rewind streaks. |
+  | Write OK / swap / failed | Two bleeps / a blip-blop / an "access denied" drop. | A green ripple / an amber arc between the two swapped keys / the map shakes and flashes red. |
+  | Key press in TEST | A note. | A ripple from that key. |
+  | Toggles | Up / down. | |
+  | Cyclers and sliders | Step in pitch. | |
+  | Tabs | A tab blip. | |
+  | Picking and dropping keys in REMAP | A pluck up / a pluck down. | |
 
   Layer changes land on the beat, so the music never cuts mid-phrase.
 
 - **Popups use the theme too.** The write confirmations, the remap prompt, the colour picker (a swatch grid, or type `#RRGGBB`), the right-click and LAYOUT menus and the README.NFO window all follow the current colours. Only the Windows file Open/Save dialogs for BACKUP / RESTORE stay native.
-
-  <p align="center"><img src="docs/popup-confirm.png" height="200"> <img src="docs/popup-colour.png" height="200"> <img src="docs/popup-menu.png" height="200"></p>
 - **[_] [X]:** minimise and quit. Drag the window by the header.
 
 ### ▓▒░ KEY MAP
@@ -103,8 +107,6 @@ There's no installer, internet access, updater, autostart, background process or
 - **Nothing selected means changes go to ALL keys.**
 
 ### ▓▒░ REMAP: the REMAP tab, or right-click any key
-<p align="center"><img src="docs/remap-map.png" width="720"></p>
-
 Remaps go to the keyboard's own memory for the **active profile**, so they work in every app and on every PC, with no software running. Key names always mean the key **as printed**, even after you've remapped it (swap O and P, and "O" is still the key with O printed on it).
 
 **Any key can be swapped with, or remapped to, any other key, combo or code.** ABNT2 is just one preset. Some examples:
@@ -169,8 +171,6 @@ What you can do:
 | **Stay on ABNT2 in Windows** | Use the Intl1 fix plus a spare key for `; :`. | Needs Windows on ABNT2. |
 
 ### ▓▒░ TEST: check what every key really types
-<p align="center"><img src="docs/key-test.png" width="720"></p>
-
 Open the **TEST** tab under the map, then type. For every key press, the INFO line shows the whole chain:
 
 > printed **Slash** → sends **Intl1 (0x87)** → Windows typed **'/'**   [Portuguese (Brazil ABNT2)]

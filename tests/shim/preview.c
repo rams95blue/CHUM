@@ -138,7 +138,7 @@ static void frame_out(const char *path) {
     }
     shim_save_ppm(g_screen, path);
 }
-static void tick(int n) { for (int i = 0; i < n; i++) main_proc(g_mainw, WM_TIMER, TIMER_ANIM, 0); }
+static void tick(int n) { static int16_t pcm[735 * 2]; for (int i = 0; i < n; i++) { chum_music_mix(pcm, 735); main_proc(g_mainw, WM_TIMER, TIMER_ANIM, 0); } }
 static void push_state(int ok, uint32_t id, const char *model, const uint8_t *matrix) {
     dev_state *s = calloc(1, sizeof *s);
     s->ok = ok; s->id = id; s->usb = 0x0105; s->pid = 0x5029; s->step = 100; s->fam = 'R'; s->known = 1; s->rate = 8000;
@@ -165,6 +165,7 @@ int main(int argc, char **argv) {
     g_screen = CreateCompatibleDC(NULL); SelectObject(g_screen, CreateCompatibleBitmap(NULL, WIN_W, WIN_H));
     g_mainw = mkw("ChumMain", 0, 0, WIN_W, WIN_H, NULL, 0);
     main_proc(g_mainw, WM_CREATE, 0, 0);
+    chum_music_render();
     g_music = 1; g_wav_ready = 1;
 
     /* 1: offline, clean logo then a glitch burst */
@@ -181,6 +182,17 @@ int main(int argc, char **argv) {
     tick(16); snprintf(p, sizeof p, "%s_02a_chum_drop.ppm", out); frame_out(p);
     for (int f = 0; f < 36; f++) { tick(3); g_gl_next = 999; snprintf(p, sizeof p, "%s_gif_%02d.ppm", out, f); frame_out(p); }
     tick(140); g_gl_next = 999; snprintf(p, sizeof p, "%s_02b_water.ppm", out); frame_out(p);
+
+    /* 2c: action animations on the linked X98HE */
+    ov_add(OV_SONAR, 170, 0, 0); tick(34); g_gl_left = 0; g_gl_next = 999;
+    snprintf(p, sizeof p, "%s_08a_sonar.ppm", out); frame_out(p);
+    ov_add(OV_SCAN, 14, 0, 0); tick(7); snprintf(p, sizeof p, "%s_08b_scan.ppm", out); frame_out(p);
+    { int po = -1, pp = -1; for (int i = 0; i < 128; i++) { if (X98HE_MATRIX[i * 4 + 2] == 0x12) po = i; if (X98HE_MATRIX[i * 4 + 2] == 0x0B) pp = i; }
+      ov_add(OV_SWAP, 24, po, pp); tick(10); snprintf(p, sizeof p, "%s_08c_swap.ppm", out); frame_out(p); }
+    ov_add(OV_TRANSMIT, 18, 0, 0); tick(8); snprintf(p, sizeof p, "%s_08d_transmit.ppm", out); frame_out(p);
+    tick(30);
+    g_gl_left = 7; g_gl_pow = 1.0f; srand(5); snprintf(p, sizeof p, "%s_08e_logo_burst.ppm", out); frame_out(p);
+    g_gl_left = 0; g_gl_next = 999;
 
     /* 3: writing - the shark is feeding */
     g_busy = 1; g_feed = 2; tick(40); g_gl_left = 0; g_gl_next = 999;

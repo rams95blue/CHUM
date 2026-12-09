@@ -1,20 +1,20 @@
-/* music.c - CHUM's adaptive score and interface sounds.
+/* music.c - CHUM's adaptive score and interface sounds (v1.8, written from scratch).
  *
- * The original CHUM melody (F major), arranged as an old-school tracker / keygen tune at 132 BPM: 25% pulse lead
- * with vibrato, slides and tracker echo; 50 Hz arpeggios; 12.5% pulse octave bass; PWM pad; chip bells; LFSR noise
- * drums. Rendered once at startup into LAYERS, mixed live. The mix mirrors what is on screen:
+ * "Depth Charge": an original D-major keygen tune at 136 BPM. SID-style resonant filtered bass with accents and
+ * slides, tracker 0xy chord arpeggios, a PWM lead with vibrato and tracker echo, a slow PWM string pad, FM bells,
+ * a sonar ping that answers itself, and chip drums. Rendered once at startup into LAYERS, mixed live.
  *
- *   OFFLINE (blue, starfield)    dry, bright cracktro: bass, arps, light drums, lead
- *   LINKED  (teal, underwater)   full band, and the whole mix goes underwater: a slow sweeping low-pass, a
- *                                wobbling chorus, and bubbles that bloop up through it
- *   FEEDING (red, blood)         four-on-the-floor, riser, 32nd arps; the mix saturates and crushes and throbs
- *                                at the same rate the red tint pulses
- *   SNEAK   (REMAP tab)          bells and bass, tiptoeing
- *   TEST    (TEST tab)           a quiet bed; every key you press plays a bleep in key
- *   logo glitch bursts           the music stutters and bit-crushes for the length of the burst
- *   unfocused / prompt open      muffled and quieter
- *
- * Every button has a sound (chum_music_sfx). Everything is synthesised in code: no samples, no files.
+ * The mix mirrors the screen:
+ *   OFFLINE (blue, starfield)    dry intro: bass, chords, hats, lead
+ *   LINKED  (teal, underwater)   full band + strings + sonar; the whole mix goes underwater
+ *                                (sweeping low-pass, chorus wobble, bubbles)
+ *   FEEDING (red, blood)         acid bass, four-on-the-floor, snare rolls; saturation + crush + a throb
+ *                                locked to the red pulse
+ *   SNEAK   (REMAP tab)          bass, bells and sonar only - tiptoe
+ *   TEST    (TEST tab)           a quiet bed; key presses play notes
+ *   muffle                       window inactive or a prompt open
+ * A rare stutter follows the logo's biggest glitch bursts. The GUI reads beat + per-layer meters
+ * (chum_music_meters) to drive the backdrop. Everything is synthesised in code: no samples, no files.
  */
 #include <math.h>
 #include <stdint.h>
@@ -23,239 +23,269 @@
 #include "music.h"
 
 #define SR     22050
-#define BPM    132
+#define BPM    136
 #define BARS   16
-#define STEP   (SR * 60 / BPM / 4)          /* samples per 16th note (one tracker row) */
+#define STEP   (SR * 60 / BPM / 4)          /* one tracker row = a 16th note */
 #define BAR    (STEP * 16)
 #define NS     (BAR * BARS)
 #define TICK   (SR / 50)                    /* 50 Hz tracker tick */
 #define PI2    6.283185307179586
-#define MUSIC_VOLUME 0.25f                   /* default playback level */
+#define MUSIC_VOLUME 0.25f
+#define LATENCY 2048                        /* frames queued in waveOut: meters/beat are reported this far back */
 
-enum { L_BASS, L_HATS, L_DRUMS, L_ARPS, L_PAD, L_LEAD, L_FEED, L_BELLS, NL };
-static const float PAN[NL] = { 0.0f, 0.22f, 0.0f, -0.30f, 0.20f, -0.10f, 0.0f, 0.35f };
+enum { L_BASS, L_HATS, L_DRUMS, L_CHORDS, L_PAD, L_LEAD, L_FEED, L_SONAR, NL };
+static const float PAN[NL] = { 0.0f, 0.25f, 0.0f, -0.28f, 0.18f, -0.08f, 0.0f, 0.38f };
 static const float MIXTAB[MS_COUNT][NL] = {
-    /*            bass   hats   drums  arps   pad    lead   feed   bells */
-    /* OFFLINE */ { 1.00f, 0.80f, 0.50f, 0.85f, 0.00f, 0.80f, 0.00f, 0.00f },
-    /* LINKED  */ { 1.00f, 0.45f, 1.00f, 0.65f, 0.60f, 1.00f, 0.00f, 0.40f },
-    /* FEEDING */ { 1.00f, 0.35f, 1.00f, 0.50f, 0.40f, 0.55f, 1.00f, 0.00f },
-    /* SNEAK   */ { 0.60f, 0.50f, 0.00f, 0.30f, 0.30f, 0.00f, 0.00f, 0.90f },
-    /* TEST    */ { 0.50f, 0.40f, 0.00f, 0.25f, 0.35f, 0.00f, 0.00f, 0.30f },
+    /*            bass   hats   drums  chords pad    lead   feed   sonar */
+    /* OFFLINE */ { 1.00f, 0.75f, 0.45f, 0.80f, 0.00f, 0.80f, 0.00f, 0.00f },
+    /* LINKED  */ { 1.00f, 0.45f, 1.00f, 0.60f, 0.65f, 1.00f, 0.00f, 0.55f },
+    /* FEEDING */ { 0.70f, 0.35f, 1.00f, 0.45f, 0.35f, 0.50f, 1.00f, 0.00f },
+    /* SNEAK   */ { 0.65f, 0.40f, 0.00f, 0.00f, 0.40f, 0.00f, 0.00f, 1.00f },
+    /* TEST    */ { 0.50f, 0.35f, 0.00f, 0.25f, 0.40f, 0.00f, 0.00f, 0.35f },
 };
 
 static int16_t *LAY[NL];
 static float *SND[SND_COUNT]; static int SNDN[SND_COUNT];
 static float *BLOOP; static int BLOOPN;
-#define NOTE_MIDI 77                         /* the key-test bleep is rendered at F5 */
+#define NOTE_MIDI 81                         /* key-test pluck rendered at A5 */
 static volatile int g_ready = 0;
 
 /* ------------------------------------------------------------------ helpers */
-static double hz(double midi) { return 440.0 * pow(2.0, (midi - 69.0) / 12.0); }
-static uint32_t g_rng = 0x9E3779B9u;
+static double hz(double m) { return 440.0 * pow(2.0, (m - 69.0) / 12.0); }
+static uint32_t g_rng = 0x2545F491u;
 static float nz(void) { g_rng ^= g_rng << 13; g_rng ^= g_rng >> 17; g_rng ^= g_rng << 5; return (float)((g_rng >> 8) & 0xFFFF) / 32768.0f - 1.0f; }
 static float rnd01(void) { return 0.5f + 0.5f * nz(); }
-static void addw(float *b, long i, float v) { b[((i % NS) + NS) % NS] += v; }      /* loop buffers wrap */
+static void addw(float *b, long i, float v) { b[((i % NS) + NS) % NS] += v; }
 static double pulse(double ph, double duty) { return fmod(ph, 1.0) < duty ? 1.0 : -1.0; }
+static double saw(double ph) { return 2.0 * fmod(ph, 1.0) - 1.0; }
 
-/* ------------------------------------------------------------------ chip instruments (into a looping layer) */
-static void chip(float *b, long t0, int len, double m, float g, double duty, double dec, double sus, double vib, double slide_from) {
+/* Chamberlin state-variable filter, low-pass out, stable below ~SR/6 */
+typedef struct { double low, band; } svf;
+static double svf_lp(svf *s, double x, double fc, double q) {
+    if (fc > 3200) fc = 3200;
+    double f = 2.0 * sin(3.14159265 * fc / SR);
+    s->low += f * s->band; double high = x - s->low - q * s->band; s->band += f * high;
+    return s->low;
+}
+
+/* ------------------------------------------------------------------ instruments */
+/* SID-style bass: saw+pulse through a resonant low-pass with an accent envelope; slide = glide from previous note */
+static void sid_bass(float *b, long t0, int len, double m, double from, float g, double accent, double res, svf *f) {
+    int n = len + SR / 60; double ph = 0;
+    for (int i = 0; i < n; i++) {
+        double tt = (double)i / SR, mm = from > 0 && tt < 0.035 ? from + (m - from) * tt / 0.035 : m;
+        double env = (tt < 0.003 ? tt / 0.003 : 1.0) * (i > len ? exp(-(i - len) / (SR * 0.008)) : 1.0);
+        ph += hz(mm) / SR;
+        double x = 0.6 * saw(ph) + 0.4 * pulse(ph, 0.3);
+        double fc = 180 + (500 + 2200 * accent) * exp(-tt * (9 - 4 * accent));
+        addw(b, t0 + i, (float)(svf_lp(f, x, fc, res) * env * g));
+    }
+}
+static void pulse_note(float *b, long t0, int len, double m, float g, double duty, double dec, double sus, double vib, double slide_from, double pwm) {
     int n = len + SR / 30; double ph = 0;
     for (int i = 0; i < n; i++) {
         double tt = (double)i / SR;
         double env = (tt < 0.004 ? tt / 0.004 : sus + (1 - sus) * exp(-tt * dec));
-        if (i > len) env *= exp(-(i - len) / (SR * 0.012));
-        double mm = m + (vib > 0 && tt > 0.14 ? vib * sin(PI2 * 6.0 * tt) * fmin(1.0, (tt - 0.14) / 0.15) : 0);
-        if (slide_from > 0 && tt < 0.045) mm = slide_from + (m - slide_from) * tt / 0.045;
-        double d = duty + (duty < 0.5 ? 0.10 * sin(PI2 * 0.7 * tt) : 0);
+        if (i > len) env *= exp(-(i - len) / (SR * 0.014));
+        double mm = m + (vib > 0 && tt > 0.16 ? vib * sin(PI2 * 5.6 * tt) * fmin(1.0, (tt - 0.16) / 0.2) : 0);
+        if (slide_from > 0 && tt < 0.05) mm = slide_from + (m - slide_from) * tt / 0.05;
         ph += hz(mm) / SR;
-        addw(b, t0 + i, (float)(pulse(ph, d) * env * g));
+        addw(b, t0 + i, (float)(pulse(ph, duty + pwm * sin(PI2 * 1.3 * tt)) * env * g));
     }
 }
-static void tri(float *b, long t0, int len, double m, float g) {
-    double ph = 0, f = hz(m); int n = len + SR / 60;
+static void fm_bell(float *b, long t0, double m, float g, double secs) {
+    double f = hz(m); int n = (int)(SR * secs);
     for (int i = 0; i < n; i++) {
-        double env = i > len ? exp(-(i - len) / (SR * 0.01)) : 1.0, x = fmod(ph, 1.0);
-        double v = floor((x < 0.5 ? 4 * x - 1 : 3 - 4 * x) * 8) / 8;
-        ph += f / SR; addw(b, t0 + i, (float)(v * env * g));
+        double tt = (double)i / SR, idx = 2.2 * exp(-tt * 6);
+        addw(b, t0 + i, (float)(sin(PI2 * f * tt + idx * sin(PI2 * f * 3.5 * tt)) * exp(-tt * 3.2) * g));
+    }
+}
+static void ping(float *b, long t0, double m, float g) {           /* sonar: pure tone, long tail, two echoes */
+    double f = hz(m); int n = SR * 2;
+    for (int i = 0; i < n; i++) {
+        double tt = (double)i / SR, e = (tt < 0.004 ? tt / 0.004 : 1.0) * exp(-tt * 2.6);
+        float v = (float)(sin(PI2 * f * tt) * e * g);
+        addw(b, t0 + i, v); addw(b, t0 + i + STEP * 3, v * 0.35f); addw(b, t0 + i + STEP * 6, v * 0.14f);
     }
 }
 static void kick(float *b, long t0, float g) {
-    double ph = 0; int n = SR / 6;
-    for (int i = 0; i < n; i++) { double tt = (double)i / SR; ph += (48 + 200 * exp(-tt * 38)) / SR; addw(b, t0 + i, (float)(pulse(ph, 0.5) * exp(-tt * 14) * g * 0.8)); }
+    int n = SR / 5; double ph = 0;
+    for (int i = 0; i < n; i++) { double tt = (double)i / SR; ph += (44 + 150 * exp(-tt * 32)) / SR;
+        addw(b, t0 + i, (float)((sin(PI2 * ph) * exp(-tt * 10) + (i < 60 ? 0.5 * nz() : 0)) * g)); }
 }
 static void snare(float *b, long t0, float g) {
-    double ph = 0; int n = SR / 7;
-    for (int i = 0; i < n; i++) { double tt = (double)i / SR; ph += (230 - 60 * tt) / SR;
-        addw(b, t0 + i, (float)((nz() * 0.9 * exp(-tt * 18) + 0.4 * pulse(ph, 0.5) * exp(-tt * 40)) * g)); }
+    int n = SR / 6; double ph = 0;
+    for (int i = 0; i < n; i++) { double tt = (double)i / SR; ph += (260 - 90 * tt) / SR;
+        addw(b, t0 + i, (float)((nz() * exp(-tt * 16) * 0.85 + 0.45 * pulse(ph, 0.5) * exp(-tt * 45)) * g)); }
 }
-static uint32_t g_lfsr = 1;
-static float lfsr(void) { uint32_t bit = (g_lfsr ^ (g_lfsr >> 6)) & 1; g_lfsr = (g_lfsr >> 1) | (bit << 14); return (g_lfsr & 1) ? 1.0f : -1.0f; }
-static void hat(float *b, long t0, float g, int open) {
-    int n = open ? SR / 5 : SR / 28;
-    for (int i = 0; i < n; i++) { double tt = (double)i / SR; float w = (i & 1) ? lfsr() : nz(); addw(b, t0 + i, (float)(w * exp(-tt * (open ? 11 : 70)) * g)); }
+static void hat(float *b, long t0, float g, int open) {          /* metallic: six detuned squares, high-passed */
+    static const double FR[6] = { 2050, 3150, 4310, 5170, 6430, 7210 };
+    int n = open ? SR / 4 : SR / 30; double prev = 0;
+    for (int i = 0; i < n; i++) {
+        double tt = (double)i / SR, v = 0;
+        for (int k = 0; k < 6; k++) v += pulse(FR[k] * tt, 0.5);
+        double hp = v - prev; prev = v;
+        addw(b, t0 + i, (float)(hp * 0.08 * exp(-tt * (open ? 9 : 75)) * g));
+    }
 }
 static void riser(float *b, long t0, int len, float g) {
     float lp = 0;
-    for (int i = 0; i < len; i++) { double x = (double)i / len; float w = nz(); lp += (w - lp) * (float)(0.05 + 0.9 * x);
+    for (int i = 0; i < len; i++) { double x = (double)i / len; float w = nz(); lp += (w - lp) * (float)(0.04 + 0.9 * x);
         addw(b, t0 + i, (float)((w - lp) * x * x * g)); }
 }
 
-/* ------------------------------------------------------------------ the tune: CHUM's original melody */
-typedef struct { int t[3]; int root; } chord;
-static const chord BB = { {58,62,65}, 46 }, CC = { {60,64,67}, 48 }, AM = { {57,60,64}, 45 }, DM = { {57,62,65}, 50 },
-                   GM = { {55,58,62}, 43 }, FF = { {57,60,65}, 41 };
-/* A = Bb C Am Dm | Gm C F F ; B = Bb C Am Dm | Gm C Dm Dm */
-static const chord *PROG[BARS] = { &BB, &CC, &AM, &DM, &GM, &CC, &FF, &FF,  &BB, &CC, &AM, &DM, &GM, &CC, &DM, &DM };
+/* ------------------------------------------------------------------ "Depth Charge" (original) */
+typedef struct { int root; int t[3]; } chord;
+static const chord D_ = { 38, {62,66,69} }, A_ = { 33, {61,64,69} }, Bm = { 35, {62,66,71} }, G_ = { 31, {62,67,71} }, Em = { 40, {64,67,71} };
+static const chord *PROG[BARS] = { &D_, &A_, &Bm, &G_, &D_, &A_, &G_, &A_,   &Bm, &G_, &D_, &A_, &Bm, &G_, &Em, &A_ };
 typedef struct { int bar, st, len, n; } note;
-static const note MEL_A[] = {
-    {0,0,3,74},{0,3,1,72},{0,4,2,70},{0,6,2,72},{0,8,4,74},{0,12,4,77},
-    {1,0,3,76},{1,3,1,74},{1,4,4,72},{1,8,2,67},{1,10,2,69},{1,12,4,72},
-    {2,0,2,72},{2,2,2,76},{2,4,6,81},{2,10,2,79},{2,12,4,76},
-    {3,0,3,77},{3,3,1,76},{3,4,4,74},{3,8,4,69},{3,12,4,74},
-    {4,0,2,70},{4,2,2,74},{4,4,4,79},{4,8,2,77},{4,10,2,74},{4,12,4,70},
-    {5,0,2,72},{5,2,2,76},{5,4,4,79},{5,8,2,81},{5,10,2,79},{5,12,4,76},
-    {6,0,6,77},{6,6,2,76},{6,8,2,77},{6,10,2,79},{6,12,4,81},
-    {7,0,12,77},
-};
-static const note MEL_B_TAIL[] = {   /* bars 4..7 of the second half */
-    {4,0,2,74},{4,2,2,77},{4,4,4,82},{4,8,4,81},{4,12,4,79},
-    {5,0,4,76},{5,4,4,79},{5,8,4,84},{5,12,4,82},
-    {6,0,8,81},{6,8,4,77},{6,12,4,74},
-    {7,0,12,74},
+static const note MEL[] = {
+    {0,0,4,81},{0,4,2,78},{0,6,2,81},{0,8,4,86},{0,12,4,85},
+    {1,0,6,83},{1,6,2,81},{1,8,4,76},{1,12,4,78},
+    {2,0,3,78},{2,3,3,81},{2,6,2,83},{2,8,6,86},{2,14,2,88},
+    {3,0,4,86},{3,4,4,83},{3,8,8,79},
+    {4,0,2,74},{4,2,2,78},{4,4,2,81},{4,6,2,86},{4,8,4,90},{4,12,4,88},
+    {5,0,4,85},{5,4,4,81},{5,8,4,88},{5,12,4,85},
+    {6,0,6,83},{6,6,2,86},{6,8,4,91},{6,12,4,90},
+    {7,0,8,88},{7,8,8,85},
+    {8,0,4,86},{8,4,2,85},{8,6,2,83},{8,8,8,78},
+    {9,0,4,83},{9,4,2,81},{9,6,2,79},{9,8,8,74},
+    {10,0,2,78},{10,2,2,81},{10,4,4,86},{10,8,2,85},{10,10,2,86},{10,12,4,90},
+    {11,0,6,88},{11,6,2,85},{11,8,8,81},
+    {12,0,3,83},{12,3,3,86},{12,6,2,90},{12,8,4,93},{12,12,4,90},
+    {13,0,4,91},{13,4,4,86},{13,8,4,83},{13,12,4,79},
+    {14,0,4,79},{14,4,4,83},{14,8,4,88},{14,12,4,91},
+    {15,0,8,90},{15,8,4,88},{15,12,4,85},
 };
 
-static void lead_line(float *lead, int bar0, const note *mel, int n, int from_bar, int to_bar, int *prev) {
-    for (int i = 0; i < n; i++) {
-        if (mel[i].bar < from_bar || mel[i].bar >= to_bar) continue;
-        int m = mel[i].n + 12;                                              /* chip lead an octave up */
-        int slide = *prev && abs(m - *prev) <= 3 ? *prev : 0;
-        chip(lead, (long)(bar0 + mel[i].bar) * BAR + (long)mel[i].st * STEP, mel[i].len * STEP - 70, m, 0.16f, 0.25, 3, 0.55, 0.22, slide);
-        *prev = m;
-    }
-}
 static void render_layers(float **F) {
-    static const int BASS[8] = { 0, 12, 0, 7, 0, 12, 7, 12 };
+    /* bass rows: octave offset, accent (0..1), slide-from-previous */
+    static const struct { int o; float acc; int slide; } BR[16] = {
+        {0,1,0},{12,0,0},{0,.4f,0},{0,0,1},{12,.8f,0},{0,0,0},{7,.5f,1},{0,0,0},
+        {0,1,0},{12,0,0},{0,.4f,0},{12,.3f,1},{0,.8f,0},{7,0,0},{12,.6f,1},{10,.2f,1} };
+    svf bf = { 0, 0 }, af = { 0, 0 };
     for (int bar = 0; bar < BARS; bar++) {
         const chord *c = PROG[bar];
         long b0 = (long)bar * BAR;
+        double prev = 0;
         for (int s = 0; s < 16; s++) {
             long t = b0 + (long)s * STEP;
-            /* bass: the original 8th-note octave bounce, as a 12.5% pulse with 16th ghosts, over a 4-bit triangle */
-            if (!(s & 1)) chip(F[L_BASS], t, STEP * 15 / 10, c->root + BASS[s / 2], 0.24f, 0.125, 8, 0.4, 0, 0);
-            else chip(F[L_BASS], t, STEP / 2, c->root + 12, 0.08f, 0.125, 25, 0.0, 0, 0);
-            if ((s & 3) == 0) tri(F[L_BASS], t, STEP * 3, c->root, 0.22f);
-            /* tracker arpeggio: chord tones cycling every 50 Hz tick, gated per row */
-            for (int k = 0; k < STEP / TICK + 1; k++) {
-                int len = TICK; if (k * TICK + len > STEP * 9 / 10) len = STEP * 9 / 10 - k * TICK;
-                if (len <= 0) break;
-                chip(F[L_ARPS], t + k * TICK, len, c->t[(s * 2 + k) % 3] + ((s & 8) ? 12 : 0), (s & 1) ? 0.06f : 0.085f, 0.5, 4, 0.8, 0, 0);
-            }
-            hat(F[L_HATS], t, (s & 1) ? 0.045f : ((s & 2) ? 0.15f : 0.09f), 0);
-            /* feeding: 32nd arps an octave up + four-on-the-floor */
-            for (int h = 0; h < 2; h++) chip(F[L_FEED], t + h * STEP / 2, STEP / 2 - 40, c->t[(s * 2 + h) % 3] + 24, 0.055f, 0.25, 12, 0.3, 0, 0);
-            if ((s & 3) == 0) kick(F[L_FEED], t, 0.55f);
+            double m = c->root + 12 + BR[s].o;
+            sid_bass(F[L_BASS], t, STEP * 8 / 10, m, BR[s].slide ? prev : 0, 0.22f, BR[s].acc, 0.55, &bf);
+            /* feeding: acid - same line, much more resonance and accent */
+            sid_bass(F[L_FEED], t, STEP * 7 / 10, m, BR[s].slide ? prev : 0, 0.13f, 0.6 + 0.4 * BR[s].acc, 0.18, &af);
+            prev = m;
+            hat(F[L_HATS], t, (s & 1) ? 0.35f : ((s & 2) ? 0.9f : 0.55f), 0);
+            if ((s & 3) == 0) kick(F[L_FEED], t, 0.6f);
         }
-        kick(F[L_DRUMS], b0, 0.85f); kick(F[L_DRUMS], b0 + STEP * 8, 0.8f); kick(F[L_DRUMS], b0 + STEP * 10, 0.45f);
+        /* tracker 0xy chord arpeggio: two stabs per bar, held, cycling every tick */
+        for (int half = 0; half < 2; half++) {
+            long t = b0 + (long)half * STEP * 8 + (half ? 0 : 0);
+            int len = STEP * 6;
+            for (int k = 0; k * TICK < len; k++) {
+                int l = TICK; if (k * TICK + l > len) l = len - k * TICK;
+                float g = 0.075f * (float)exp(-(double)k * TICK / (SR * 0.55));
+                pulse_note(F[L_CHORDS], t + k * TICK, l, c->t[k % 3] + 12, g, 0.25, 0, 1, 0, 0, 0);
+            }
+            /* offbeat echo stab */
+            for (int k = 0; k * TICK < STEP * 2; k++) pulse_note(F[L_CHORDS], t + STEP * 6 + k * TICK, TICK, c->t[k % 3] + 24, 0.03f, 0.125, 0, 1, 0, 0, 0);
+        }
+        kick(F[L_DRUMS], b0, 0.85f); kick(F[L_DRUMS], b0 + STEP * 6, 0.4f); kick(F[L_DRUMS], b0 + STEP * 8, 0.8f); kick(F[L_DRUMS], b0 + STEP * 11, 0.45f);
         snare(F[L_DRUMS], b0 + STEP * 4, 0.42f); snare(F[L_DRUMS], b0 + STEP * 12, 0.42f);
-        hat(F[L_DRUMS], b0 + STEP * 14, 0.10f, 1);
-        if (bar == 7 || bar == 15) for (int s = 12; s < 16; s++) snare(F[L_DRUMS], b0 + STEP * s, 0.18f + 0.07f * (s - 12));
-        for (int k = 0; k < 3; k++) chip(F[L_PAD], b0 + k * 37, BAR - 400, c->t[k], 0.045f, 0.18 + 0.1 * k, 1.5, 0.75, 0.08, 0);
-        if (bar & 1) riser(F[L_FEED], b0 + STEP * 8, STEP * 8, 0.32f);
-        /* bells: the original section-B offbeat bells, as bright chip plinks */
-        for (int s = 2; s < 16; s += 4) chip(F[L_BELLS], b0 + (long)s * STEP, STEP * 2, c->t[(s / 4) % 3] + 24, 0.10f, 0.125, 9, 0.0, 0, 0);
+        hat(F[L_DRUMS], b0 + STEP * 14, 0.7f, 1);
+        if ((bar & 3) == 3) for (int s = 8; s < 16; s++) snare(F[L_FEED], b0 + STEP * s, 0.12f + 0.04f * (s - 8));
+        if (bar == 7 || bar == 15) for (int s = 12; s < 16; s++) snare(F[L_DRUMS], b0 + STEP * s, 0.15f + 0.06f * (s - 12));
+        if (bar & 1) riser(F[L_FEED], b0 + STEP * 8, STEP * 8, 0.3f);
+        /* strings: slow PWM pad */
+        for (int k = 0; k < 3; k++) pulse_note(F[L_PAD], b0 + k * 53, BAR - 300, c->t[k], 0.04f, 0.3, 0.8, 0.85, 0.06, 0, 0.18);
+        /* sonar + bells */
+        if (!(bar & 1)) ping(F[L_SONAR], b0, 88, 0.22f);
+        fm_bell(F[L_SONAR], b0 + STEP * 6, c->t[2] + 24, 0.08f, 0.9);
+        fm_bell(F[L_SONAR], b0 + STEP * 14, c->t[1] + 24, 0.06f, 0.9);
     }
+    /* lead: 25% pulse with PWM, vibrato, slides; tracker echo at 3/16 */
     float *lead = (float *)calloc((size_t)NS, sizeof(float));
     if (lead) {
         int prev = 0;
-        lead_line(lead, 0, MEL_A, (int)(sizeof MEL_A / sizeof MEL_A[0]), 0, 8, &prev);
-        lead_line(lead, 8, MEL_A, (int)(sizeof MEL_A / sizeof MEL_A[0]), 0, 4, &prev);
-        lead_line(lead, 8, MEL_B_TAIL, (int)(sizeof MEL_B_TAIL / sizeof MEL_B_TAIL[0]), 4, 8, &prev);
-        for (int i = 0; i < NS; i++) {                                     /* tracker echo: 3/16, two repeats */
+        for (size_t i = 0; i < sizeof MEL / sizeof MEL[0]; i++) {
+            int slide = prev && abs(MEL[i].n - prev) <= 3 ? prev : 0;
+            pulse_note(lead, (long)MEL[i].bar * BAR + (long)MEL[i].st * STEP, MEL[i].len * STEP - 70, MEL[i].n, 0.15f, 0.22, 2.6, 0.6, 0.2, slide, 0.08);
+            prev = MEL[i].n;
+        }
+        for (int i = 0; i < NS; i++) {
             float v = lead[i];
-            F[L_LEAD][i] += v;
-            addw(F[L_LEAD], i + 3 * STEP, v * 0.36f);
-            addw(F[L_LEAD], i + 6 * STEP, v * 0.15f);
+            F[L_LEAD][i] += v; addw(F[L_LEAD], i + 3 * STEP, v * 0.34f); addw(F[L_LEAD], i + 6 * STEP, v * 0.13f);
         }
         free(lead);
     }
 }
 
-/* ------------------------------------------------------------------ cues and interface sounds (short buffers) */
+/* ------------------------------------------------------------------ cues + interface sounds */
 static float *g_sb; static int g_sbn;
 static void sbuf(int id, double secs) { SNDN[id] = (int)(SR * secs); SND[id] = (float *)calloc((size_t)SNDN[id], sizeof(float)); g_sb = SND[id]; g_sbn = SNDN[id]; }
 static void sput(long i, float v) { if (i >= 0 && i < g_sbn) g_sb[i] += v; }
-static void tone(double t0s, double secs, double m, double m_end, float g, double duty, double dec) {    /* duty 0 = sine */
+/* wave: 0 sine, 1 square, 2 25% pulse, 3 triangle, 4 saw */
+static double wav(int w, double ph) { double x = fmod(ph, 1.0); return w == 0 ? sin(PI2 * x) : w == 1 ? (x < 0.5 ? 1 : -1) : w == 2 ? (x < 0.25 ? 1 : -1) : w == 3 ? (x < 0.5 ? 4 * x - 1 : 3 - 4 * x) : 2 * x - 1; }
+static void tn(double t0s, double secs, double m, double m2, float g, int w, double dec) {
     long t0 = (long)(t0s * SR); int n = (int)(SR * secs); double ph = 0;
     for (int i = 0; i < n; i++) {
-        double tt = (double)i / SR, mm = m + (m_end - m) * (double)i / n;
-        double env = (tt < 0.003 ? tt / 0.003 : exp(-tt * dec)) * (i > n - 150 ? (n - i) / 150.0 : 1.0);
-        ph += hz(mm) / SR;
-        sput(t0 + i, (float)((duty > 0 ? pulse(ph, duty) : sin(PI2 * ph)) * env * g));
+        double tt = (double)i / SR, mm = m + (m2 - m) * (double)i / n;
+        double env = (tt < 0.002 ? tt / 0.002 : exp(-tt * dec)) * (i > n - 120 ? (n - i) / 120.0 : 1.0);
+        ph += hz(mm) / SR; sput(t0 + i, (float)(wav(w, ph) * env * g));
     }
 }
-static void noise(double t0s, double secs, float g, double dec, double lp_from, double lp_to) {   /* filtered noise sweep */
+static void nse(double t0s, double secs, float g, double dec, double c0, double c1) {
     long t0 = (long)(t0s * SR); int n = (int)(SR * secs); float lp = 0;
     for (int i = 0; i < n; i++) {
-        double tt = (double)i / SR, a = lp_from + (lp_to - lp_from) * (double)i / n;
-        lp += (nz() - lp) * (float)a;
-        sput(t0 + i, (float)(lp * exp(-tt * dec) * g * (i > n - 150 ? (n - i) / 150.0 : 1.0)));
+        double tt = (double)i / SR, a = c0 + (c1 - c0) * (double)i / n; lp += (nz() - lp) * (float)a;
+        sput(t0 + i, (float)(lp * exp(-tt * dec) * g * (i > n - 120 ? (n - i) / 120.0 : 1.0)));
     }
 }
-static void bloop(double t0s, double m, float g) { tone(t0s, 0.07, m, m + 14, g, 0, 30); }          /* a bubble */
+static void blp(double t0s, double m, float g) { tn(t0s, 0.06, m, m + 16, g, 0, 34); }
 static void render_sounds(void) {
-    /* LINK: the bait hits the water - splash, a burst of bubbles, then the upward "cracked!" arp */
-    sbuf(SND_LINK, 1.6);
-    noise(0, 0.45, 0.9f, 7, 0.9, 0.05);
-    for (int i = 0; i < 9; i++) bloop(0.08 + i * 0.045 + 0.02 * rnd01(), 60 + rnd01() * 18, 0.35f);
-    static const int UP[] = { 65, 69, 72, 77, 81, 84, 89 };
-    for (int i = 0; i < 7; i++) tone(0.30 + i * 0.045, 0.2, UP[i], UP[i], 0.3f, 0.25, 9);
-    tone(0.30 + 7 * 0.045, 0.6, 89, 89, 0.22f, 0.125, 4);
-    /* CUT: power-down dive while the water drains */
-    sbuf(SND_CUT, 1.1);
-    tone(0, 0.8, 84, 36, 0.35f, 0.5, 2.5);
-    for (int i = 0; i < 6; i++) bloop(0.15 + i * 0.09, 74 - i * 4, 0.25f);
-    noise(0.1, 0.7, 0.3f, 3, 0.02, 0.3);
-    /* OK: two bleeps an octave apart */
-    sbuf(SND_OK, 0.5); tone(0, 0.09, 84, 84, 0.35f, 0.25, 10); tone(0.10, 0.28, 96, 96, 0.35f, 0.25, 9);
-    /* SWAP: two notes trading places */
-    sbuf(SND_SWAP, 0.5); tone(0, 0.07, 77, 77, 0.3f, 0.5, 12); tone(0.07, 0.07, 84, 84, 0.3f, 0.5, 12);
-    tone(0.14, 0.07, 84, 84, 0.28f, 0.25, 12); tone(0.21, 0.14, 77, 77, 0.28f, 0.25, 10);
-    /* FAIL: buzzy access-denied drop */
-    sbuf(SND_FAIL, 1.1); tone(0, 0.18, 57, 56, 0.4f, 0.125, 2); tone(0.2, 0.18, 55, 54, 0.4f, 0.125, 2);
-    tone(0.4, 0.6, 52, 45, 0.42f, 0.125, 2.5); noise(0.4, 0.3, 0.25f, 9, 0.6, 0.1);
-    /* FEED: the bite - a snap, a low thud, a crunch */
-    sbuf(SND_FEED, 0.8); noise(0, 0.05, 0.9f, 60, 0.95, 0.95); tone(0.01, 0.45, 45, 30, 0.5f, 0.5, 6);
-    noise(0.06, 0.25, 0.5f, 14, 0.5, 0.2); tone(0.02, 0.25, 81, 81, 0.12f, 0.25, 12);
-    /* key-test bleep at F5, repitched */
-    sbuf(SND_NOTE, 0.45); tone(0, 0.45, NOTE_MIDI, NOTE_MIDI, 0.5f, 0.25, 7);
-    /* ---- interface: every button speaks */
-    sbuf(SND_CLICK, 0.06);   tone(0, 0.05, 84, 80, 0.3f, 0.5, 60);                                    /* generic button */
-    sbuf(SND_TAB, 0.14);     tone(0, 0.05, 79, 79, 0.3f, 0.25, 30); tone(0.05, 0.08, 86, 86, 0.3f, 0.25, 25);
-    sbuf(SND_ON, 0.16);      tone(0, 0.06, 72, 72, 0.32f, 0.5, 25); tone(0.06, 0.09, 84, 84, 0.32f, 0.5, 20);
-    sbuf(SND_OFF, 0.16);     tone(0, 0.06, 84, 84, 0.3f, 0.5, 25); tone(0.06, 0.09, 72, 72, 0.3f, 0.5, 20);
-    sbuf(SND_STEP, 0.07);    tone(0, 0.06, 79, 79, 0.28f, 0.125, 40);                                 /* cyclers, sliders */
-    sbuf(SND_SELECT, 0.06);  tone(0, 0.05, 88, 88, 0.22f, 0.25, 70);                                  /* key (un)select */
-    sbuf(SND_PICK, 0.2);     tone(0, 0.16, 69, 81, 0.3f, 0.25, 14);                                   /* REMAP: pick up */
-    sbuf(SND_DROP, 0.2);     tone(0, 0.16, 81, 69, 0.28f, 0.25, 14);                                  /* REMAP: put down */
-    sbuf(SND_INJECT, 0.5);   tone(0, 0.45, 48, 84, 0.3f, 0.25, 1.5); noise(0, 0.45, 0.12f, 2, 0.05, 0.6);  /* charge up */
-    sbuf(SND_READ, 0.6);     for (int i = 0; i < 6; i++) tone(i * 0.07, 0.06, 72 + i * 3, 72 + i * 3, 0.22f, 0.5, 30);   /* scan */
-    sbuf(SND_TRANSMIT, 0.6); for (int i = 0; i < 14; i++) { double m = 70 + (int)(rnd01() * 24); tone(i * 0.035, 0.03, m, m, 0.2f, 0.5, 10); } /* modem */
-    sbuf(SND_SNIFF, 1.4);    tone(0, 1.3, 90, 89.5, 0.45f, 0, 3.2); tone(0.35, 0.9, 90, 89.5, 0.16f, 0, 4.5);   /* sonar ping + echo */
-    sbuf(SND_KILL, 0.4);     noise(0, 0.12, 0.8f, 25, 0.9, 0.9); tone(0, 0.3, 84, 48, 0.3f, 0.5, 9);    /* zap */
-    sbuf(SND_BACKUP, 0.45);  tone(0, 0.08, 77, 77, 0.3f, 0.25, 20); tone(0.08, 0.08, 81, 81, 0.3f, 0.25, 20); tone(0.16, 0.25, 84, 84, 0.32f, 0.25, 9);
-    sbuf(SND_RESTORE, 0.45); for (int i = 0; i < 6; i++) tone(i * 0.05, 0.05, 89 - i * 4, 89 - i * 4, 0.24f, 0.25, 25);   /* rewind */
-    sbuf(SND_CONNECT, 0.45); noise(0, 0.4, 0.5f, 5, 0.02, 0.8);                                         /* the throw: whoosh */
-    sbuf(SND_PAGE, 0.18);    noise(0, 0.08, 0.35f, 40, 0.7, 0.7); tone(0.05, 0.1, 86, 86, 0.2f, 0.25, 30);
-    sbuf(SND_WHOOSH, 0.35);  noise(0, 0.32, 0.45f, 6, 0.7, 0.02);
-    sbuf(SND_ALERT, 0.35);   tone(0, 0.1, 81, 81, 0.3f, 0.125, 12); tone(0.12, 0.18, 81, 81, 0.3f, 0.125, 10);
-    sbuf(SND_MENU, 0.08);    tone(0, 0.06, 74, 86, 0.22f, 0.25, 40);
-    /* bubble bloop for the underwater mix */
-    BLOOPN = (int)(SR * 0.09); BLOOP = (float *)calloc((size_t)BLOOPN, sizeof(float));
-    g_sb = BLOOP; g_sbn = BLOOPN; bloop(0, 66, 0.5f);
-    /* levels: cues just under a full band hit, interface sounds well below the music */
+    /* cues */
+    sbuf(SND_LINK, 1.7);                    /* splash, bubbles, a descending sonar sweep, then the hook: D-F#-A-D */
+    nse(0, 0.5, 0.9f, 6, 0.85, 0.04);
+    for (int i = 0; i < 10; i++) blp(0.06 + i * 0.04 + 0.02 * rnd01(), 58 + rnd01() * 20, 0.33f);
+    tn(0.25, 0.5, 100, 86, 0.22f, 0, 4);
+    tn(0.55, 0.12, 74, 74, 0.3f, 2, 8); tn(0.67, 0.12, 78, 78, 0.3f, 2, 8); tn(0.79, 0.12, 81, 81, 0.3f, 2, 8); tn(0.91, 0.6, 86, 86, 0.32f, 2, 3);
+    sbuf(SND_CUT, 1.2);                     /* the line snaps: a twang, a dive, the water drains */
+    tn(0, 0.25, 86, 74, 0.35f, 4, 9); tn(0.1, 0.9, 74, 26, 0.32f, 1, 2.4);
+    for (int i = 0; i < 7; i++) blp(0.25 + i * 0.08, 72 - i * 4, 0.22f);
+    nse(0.2, 0.8, 0.28f, 2.5, 0.02, 0.25);
+    sbuf(SND_OK, 0.55);  tn(0, 0.08, 86, 86, 0.32f, 2, 12); tn(0.09, 0.08, 90, 90, 0.32f, 2, 12); tn(0.18, 0.32, 93, 93, 0.34f, 2, 7);
+    sbuf(SND_SWAP, 0.5); tn(0, 0.12, 74, 86, 0.3f, 3, 8); tn(0.12, 0.12, 86, 74, 0.3f, 3, 8); tn(0.26, 0.12, 81, 81, 0.25f, 2, 14);
+    sbuf(SND_FAIL, 1.0); tn(0, 0.14, 50, 50, 0.4f, 1, 3); tn(0.16, 0.14, 49, 49, 0.4f, 1, 3); tn(0.32, 0.55, 48, 40, 0.42f, 4, 2.5);
+    nse(0.32, 0.25, 0.25f, 10, 0.5, 0.1);
+    sbuf(SND_FEED, 0.8);                    /* the bite: jaws snap, thud, crunch */
+    nse(0, 0.04, 1.0f, 80, 0.95, 0.95); tn(0.005, 0.4, 43, 28, 0.55f, 0, 7); nse(0.05, 0.3, 0.55f, 12, 0.6, 0.15);
+    nse(0.12, 0.04, 0.6f, 80, 0.9, 0.9);
+    sbuf(SND_NOTE, 0.5); tn(0, 0.5, NOTE_MIDI, NOTE_MIDI, 0.45f, 2, 6); tn(0, 0.5, NOTE_MIDI + 12, NOTE_MIDI + 12, 0.12f, 0, 9);
+    /* interface - every button */
+    sbuf(SND_CLICK, 0.05);  tn(0, 0.045, 86, 80, 0.3f, 1, 70);
+    sbuf(SND_TAB, 0.14);    tn(0, 0.04, 81, 81, 0.28f, 2, 30); tn(0.045, 0.09, 88, 88, 0.28f, 2, 25);
+    sbuf(SND_ON, 0.15);     tn(0, 0.05, 74, 74, 0.3f, 1, 30); tn(0.05, 0.09, 86, 86, 0.3f, 1, 22);
+    sbuf(SND_OFF, 0.15);    tn(0, 0.05, 86, 86, 0.28f, 1, 30); tn(0.05, 0.09, 74, 74, 0.28f, 1, 22);
+    sbuf(SND_STEP, 0.06);   tn(0, 0.05, 81, 81, 0.26f, 2, 45);
+    sbuf(SND_SELECT, 0.05); tn(0, 0.04, 93, 93, 0.2f, 3, 80);
+    sbuf(SND_PICK, 0.18);   tn(0, 0.15, 74, 86, 0.3f, 3, 14);
+    sbuf(SND_DROP, 0.18);   tn(0, 0.15, 86, 74, 0.28f, 3, 14);
+    sbuf(SND_INJECT, 0.55); tn(0, 0.5, 45, 93, 0.28f, 2, 1.2); nse(0, 0.5, 0.14f, 1.5, 0.03, 0.7); tn(0.48, 0.07, 98, 98, 0.25f, 1, 30);
+    sbuf(SND_READ, 0.5);    for (int i = 0; i < 8; i++) tn(i * 0.05, 0.045, 86 - (i % 2) * 12 + i, 86 - (i % 2) * 12 + i, 0.2f, 1, 35);
+    sbuf(SND_TRANSMIT, 0.6); for (int i = 0; i < 18; i++) { double m = 74 + (int)(rnd01() * 26); tn(i * 0.028, 0.025, m, m, 0.18f, 1, 8); }
+    sbuf(SND_SNIFF, 1.8);   tn(0, 1.6, 93, 92.7, 0.5f, 0, 2.4); tn(0.42, 1.2, 93, 92.7, 0.18f, 0, 3.2); tn(0.84, 0.9, 93, 92.7, 0.07f, 0, 4);
+    sbuf(SND_KILL, 0.4);    nse(0, 0.1, 0.9f, 28, 0.95, 0.95); tn(0, 0.32, 96, 40, 0.3f, 4, 8);
+    sbuf(SND_BACKUP, 0.5);  tn(0, 0.07, 81, 81, 0.28f, 2, 20); tn(0.07, 0.07, 86, 86, 0.28f, 2, 20); tn(0.14, 0.3, 93, 93, 0.3f, 2, 8); tn(0.14, 0.3, 81, 81, 0.12f, 0, 6);
+    sbuf(SND_RESTORE, 0.45); for (int i = 0; i < 7; i++) tn(i * 0.045, 0.045, 93 - i * 3, 90 - i * 3, 0.22f, 2, 25);
+    sbuf(SND_CONNECT, 0.5); nse(0, 0.45, 0.5f, 4, 0.02, 0.85); tn(0, 0.45, 60, 84, 0.08f, 0, 3);
+    sbuf(SND_PAGE, 0.16);   nse(0, 0.07, 0.35f, 45, 0.75, 0.75); tn(0.04, 0.09, 88, 88, 0.18f, 3, 30);
+    sbuf(SND_WHOOSH, 0.35); nse(0, 0.33, 0.45f, 6, 0.75, 0.02);
+    sbuf(SND_ALERT, 0.32);  tn(0, 0.09, 83, 83, 0.28f, 2, 14); tn(0.11, 0.16, 79, 79, 0.28f, 2, 12);
+    sbuf(SND_MENU, 0.07);   tn(0, 0.06, 76, 88, 0.2f, 2, 40);
+    BLOOPN = (int)(SR * 0.08); BLOOP = (float *)calloc((size_t)BLOOPN, sizeof(float)); g_sb = BLOOP; g_sbn = BLOOPN; blp(0, 64, 0.5f);
     for (int s = 0; s < SND_COUNT; s++) {
         float pk = 1e-6f; for (int i = 0; i < SNDN[s]; i++) if (fabsf(SND[s][i]) > pk) pk = fabsf(SND[s][i]);
-        float target = s <= SND_FEED ? 0.55f : s == SND_NOTE ? 0.42f : s == SND_SNIFF ? 0.38f : 0.28f;
+        float target = s <= SND_FEED ? 0.55f : s == SND_NOTE ? 0.42f : s == SND_SNIFF ? 0.4f : 0.27f;
         for (int i = 0; i < SNDN[s]; i++) SND[s][i] *= target / pk;
     }
 }
@@ -285,17 +315,18 @@ typedef struct { const float *buf; int len; double ph, rate; float g, pl, pr; in
 static voice g_v[NV];
 static volatile int g_state = MS_OFFLINE, g_music_on = 1, g_sfx_on = 1, g_muffle = 0;
 static volatile float g_water = 0, g_blood = 0;
-static volatile int g_glitch_req = 0; static volatile float g_glitch_pow = 0;
+static volatile int g_glitch_req = 0;
 static int g_applied = MS_OFFLINE;
-static float g_gain[NL] = { 1.0f, 0.8f, 0.5f, 0.85f, 0.0f, 0.8f, 0.0f, 0.0f };
+static float g_gain[NL] = { 1.0f, 0.75f, 0.45f, 0.8f, 0.0f, 0.8f, 0.0f, 0.0f };
 static float g_master = 0, g_duck = 1, g_cut = 1, g_lpl = 0, g_lpr = 0;
-static float g_w1l = 0, g_w1r = 0, g_w2l = 0, g_w2r = 0;             /* underwater 2-pole low-pass */
+static float g_w1l = 0, g_w1r = 0, g_w2l = 0, g_w2r = 0;
 #define CHB 1024
-static float g_chl[CHB], g_chr[CHB]; static int g_chp = 0;          /* chorus delay line */
+static float g_chl[CHB], g_chr[CHB]; static int g_chp = 0;
 #define RING 8192
-static float g_rl[RING], g_rr[RING]; static int g_rp = 0;           /* glitch: recent music for the stutter */
-static int g_gl_left = 0, g_gl_len = 1, g_gl_ofs = 0, g_gl_hold = 1; static float g_gl_hl = 0, g_gl_hr = 0;
+static float g_rl[RING], g_rr[RING]; static int g_rp = 0;
+static int g_gl_left = 0, g_gl_len = 1, g_gl_ofs = 0;
 static long g_pos = 0, g_clock = 0;
+static volatile float g_meter[NL], g_level = 0;                    /* for the GUI */
 static volatile long g_vlock = 0;
 static void vlock(void) { while (__sync_lock_test_and_set(&g_vlock, 1)) { } }
 static void vunlock(void) { __sync_lock_release(&g_vlock); }
@@ -315,7 +346,7 @@ void chum_music_enable(int music, int sfx) { g_music_on = music; g_sfx_on = sfx;
 void chum_music_muffle(int on) { g_muffle = on; }
 void chum_music_water(float w) { g_water = w < 0 ? 0 : w > 1 ? 1 : w; }
 void chum_music_blood(float b) { g_blood = b < 0 ? 0 : b > 1 ? 1 : b; }
-void chum_music_glitch(int ms, float power) { if (g_music_on && !g_muffle) { g_glitch_pow = power; g_glitch_req = ms * SR / 1000; } }
+void chum_music_glitch(int ms, float power) { (void)power; if (g_music_on && !g_muffle) g_glitch_req = (ms > 160 ? 160 : ms) * SR / 1000; }
 void chum_music_sfx(int s, int semis) {
     if (s < 0 || s >= SND_COUNT) return;
     int cue = s <= SND_FEED;
@@ -326,83 +357,79 @@ void chum_music_sfx(int s, int semis) {
 void chum_music_sting(int s) { chum_music_sfx(s, 0); }
 void chum_music_note(int idx) {
     if (!g_sfx_on && !g_music_on) return;
-    static const int PENT[5] = { 0, 2, 4, 7, 9 };                     /* F major pentatonic: always fits the tune */
+    static const int PENT[5] = { 0, 2, 4, 7, 9 };                     /* D major pentatonic: fits every chord here */
     if (idx < 0) idx = -idx;
     idx %= 15;
-    int midi = 65 + 12 * (idx / 5) + PENT[idx % 5];
+    int midi = 74 + 12 * (idx / 5) + PENT[idx % 5] - 12;
     start_voice(SND[SND_NOTE], SNDN[SND_NOTE], pow(2.0, (midi - NOTE_MIDI) / 12.0), 1.0f, ((idx % 5) - 2) * 0.15f, 1);
+}
+void chum_music_meters(float meters[8], float *level, float *beat_phase, int *beat) {
+    long p = g_pos - LATENCY; if (p < 0) p += NS;
+    long bt = p / (STEP * 4);
+    if (meters) for (int l = 0; l < NL && l < 8; l++) meters[l] = g_meter[l];
+    if (level) *level = g_level;
+    if (beat_phase) *beat_phase = (float)(p % (STEP * 4)) / (STEP * 4);
+    if (beat) *beat = (int)bt;
 }
 
 void chum_music_mix(int16_t *out, int frames) {
     if (!g_ready) { memset(out, 0, (size_t)frames * 4); return; }
-    /* layer changes land on the next beat, like an adaptive game score */
-    if (g_state != g_applied) {
+    if (g_state != g_applied) {          /* layer changes land on the next beat */
         long beat = STEP * 4, into = g_pos % beat;
         if (into < frames || beat - into <= frames) {
             if (g_state == MS_FEEDING && g_applied != MS_FEEDING) chum_music_sfx(SND_FEED, 0);
             g_applied = g_state;
         }
     }
-    if (g_glitch_req) {          /* stutter: loop a short slice of what was just played */
-        g_gl_left = g_glitch_req; g_glitch_req = 0;
-        static const int SLICE[4] = { STEP / 2, STEP / 4, STEP / 8, STEP / 3 };
-        g_gl_len = SLICE[(int)(rnd01() * 3.99f)]; g_gl_ofs = 0;
-        g_gl_hold = 1 + (int)(g_glitch_pow * 4);
-    }
+    if (g_glitch_req) { g_gl_left = g_glitch_req; g_glitch_req = 0; g_gl_len = STEP / 4; g_gl_ofs = 0; }
     const float *tg = MIXTAB[g_applied];
     float k = 1.0f - expf(-(float)frames / (0.45f * SR));
     float mt = g_music_on ? MUSIC_VOLUME * (g_muffle ? 0.55f : 1.0f) : 0.0f;
     float ct = g_muffle ? 0.10f : 1.0f;
     float w = g_water * (1.0f - g_blood * 0.6f), bl = g_blood;
-    /* bubbles rise through the underwater mix */
-    if (w > 0.05f && g_music_on && rnd01() < 1.3f * w * frames / SR) start_voice(BLOOP, BLOOPN, 0.7 + 0.9 * rnd01(), 0.35f * w, nz() * 0.8f, 0);
+    if (w > 0.05f && g_music_on && rnd01() < 1.2f * w * frames / SR) start_voice(BLOOP, BLOOPN, 0.7 + 0.9 * rnd01(), 0.32f * w, nz() * 0.8f, 0);
+    float macc[NL] = { 0 }, lacc = 0;
     for (int i = 0; i < frames; i++) {
         if ((i & 63) == 0) {
             for (int l = 0; l < NL; l++) g_gain[l] += (tg[l] - g_gain[l]) * k * (64.0f / frames);
-            g_master += (mt - g_master) * 0.02f;
-            g_cut += (ct - g_cut) * 0.02f;
-            g_duck += (1.0f - g_duck) * 0.006f;
+            g_master += (mt - g_master) * 0.02f; g_cut += (ct - g_cut) * 0.02f; g_duck += (1.0f - g_duck) * 0.006f;
         }
         g_clock++;
         float L = 0, R = 0;
         for (int l = 0; l < NL; l++) {
             float s = LAY[l][g_pos] * (1.0f / 32768.0f) * g_gain[l];
-            if (l == L_FEED) s *= 1.0f - 0.35f * bl * (0.5f + 0.5f * sinf((float)(PI2 * 1.19 * g_clock / SR)));  /* throbs with the red pulse */
+            if (l == L_FEED) s *= 1.0f - 0.35f * bl * (0.5f + 0.5f * sinf((float)(PI2 * 1.19 * g_clock / SR)));
+            macc[l] += s * s;
             L += s * (PAN[l] <= 0 ? 1.0f : 1.0f - PAN[l]); R += s * (PAN[l] >= 0 ? 1.0f : 1.0f + PAN[l]);
         }
-        /* blood: saturate and crush */
         if (bl > 0.01f) {
             float drive = 1.0f + 3.5f * bl;
             L = tanhf(L * drive) / drive * (1.0f + bl); R = tanhf(R * drive) / drive * (1.0f + bl);
-            float q = 256.0f * (1.0f - 0.85f * bl) + 16.0f;
-            L = roundf(L * q) / q; R = roundf(R * q) / q;
+            float q = 256.0f * (1.0f - 0.85f * bl) + 16.0f; L = roundf(L * q) / q; R = roundf(R * q) / q;
         }
-        /* underwater: slow sweeping 2-pole low-pass + wobbling chorus */
         if (w > 0.01f) {
             float fc = 9000.0f + (900.0f + 1600.0f * (0.5f + 0.5f * sinf((float)(PI2 * 0.11 * g_clock / SR))) - 9000.0f) * w;
             float a = 1.0f - expf(-(float)PI2 * fc / SR);
             g_w1l += (L - g_w1l) * a; g_w2l += (g_w1l - g_w2l) * a; g_w1r += (R - g_w1r) * a; g_w2r += (g_w1r - g_w2r) * a;
             float dl = 90.0f + 45.0f * sinf((float)(PI2 * 0.45 * g_clock / SR)), dr = 90.0f + 45.0f * sinf((float)(PI2 * 0.45 * g_clock / SR + 1.6));
             g_chl[g_chp] = g_w2l; g_chr[g_chp] = g_w2r;
-            int il = (g_chp - (int)dl + CHB) % CHB, ir = (g_chp - (int)dr + CHB) % CHB;
-            float cl = g_chl[il], cr = g_chr[ir];
+            float cl = g_chl[(g_chp - (int)dl + CHB) % CHB], cr = g_chr[(g_chp - (int)dr + CHB) % CHB];
             g_chp = (g_chp + 1) % CHB;
             L = L + (g_w2l * 0.85f + cl * 0.35f - L) * w; R = R + (g_w2r * 0.85f + cr * 0.35f - R) * w;
         }
-        /* logo glitch: stutter + sample-and-hold crush */
-        if (g_gl_left > 0) {
+        if (g_gl_left > 0) {                 /* rare stutter: a 64th-note slice, repeated, with a short fade */
             int idx = (g_rp - g_gl_len + (g_gl_ofs % g_gl_len) + RING) % RING;
-            if ((g_gl_ofs % g_gl_hold) == 0) { g_gl_hl = g_rl[idx]; g_gl_hr = g_rr[idx]; }
-            L = g_gl_hl; R = g_gl_hr; g_gl_ofs++; g_gl_left--;
+            float f = g_gl_left < 200 ? g_gl_left / 200.0f : 1.0f;
+            L = g_rl[idx] * f + L * (1 - f); R = g_rr[idx] * f + R * (1 - f); g_gl_ofs++; g_gl_left--;
         } else { g_rl[g_rp] = L; g_rr[g_rp] = R; g_rp = (g_rp + 1) % RING; }
-        L *= g_duck * g_master; R *= g_duck * g_master;
-        /* cues and interface sounds: on top, dry */
+        L *= g_duck * g_master * 1.45f; R *= g_duck * g_master * 1.45f;      /* this score sits lower than 1.7: lift it back to ~0.25 */
+        lacc += L * L + R * R;
         vlock();
         for (int v = 0; v < NV; v++) {
             voice *vo = &g_v[v]; if (!vo->on) continue;
             int i0 = (int)vo->ph; if (i0 + 1 >= vo->len) { vo->on = 0; continue; }
             float fr = (float)(vo->ph - i0), s = (vo->buf[i0] * (1 - fr) + vo->buf[i0 + 1] * fr) * vo->g;
-            float vg = vo->dry ? MUSIC_VOLUME : g_master;          /* bubbles follow the music level */
+            float vg = vo->dry ? MUSIC_VOLUME : g_master;
             L += s * vo->pl * vg; R += s * vo->pr * vg; vo->ph += vo->rate;
         }
         vunlock();
@@ -414,6 +441,10 @@ void chum_music_mix(int16_t *out, int frames) {
         out[i * 2 + 1] = (int16_t)(b_ > 32767 ? 32767 : b_ < -32768 ? -32768 : b_);
         if (++g_pos >= NS) g_pos = 0;
     }
+    /* meters: per-layer RMS (with the music level applied), smoothed for the GUI */
+    float on = g_music_on ? 1.0f : 0.0f;
+    for (int l = 0; l < NL; l++) { float r = sqrtf(macc[l] / frames) * 9.0f * on; g_meter[l] = r > g_meter[l] ? r : g_meter[l] * 0.82f + r * 0.18f; }
+    g_level = g_level * 0.7f + sqrtf(lacc / (2 * frames)) * 0.3f;
 }
 
 /* ------------------------------------------------------------------ Windows output (waveOut, event-driven) */

@@ -1,4 +1,4 @@
-# CHUM v1.9
+# CHUM v1.9.0
 <p align="center">
   <img src="docs/1.png">
   <img src="docs/2.png">

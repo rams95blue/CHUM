@@ -101,6 +101,8 @@ BOOL GetKeyboardLayoutNameA(LPSTR b) { strcpy(b, "00010416"); return 1; }
 BOOL AppendMenuA(HMENU m, UINT f, UINT_PTR id, LPCSTR s) { (void)m; (void)f; (void)id; (void)s; return 1; }
 BOOL TrackPopupMenu(HMENU m, UINT f, int x, int y, int r, HWND h, const RECT *rc) { (void)m; (void)f; (void)x; (void)y; (void)r; (void)h; (void)rc; return 0; }
 BOOL DestroyMenu(HMENU m) { (void)m; return 1; }
+BOOL SetMenuInfo(HMENU m, const MENUINFO *i) { (void)m; (void)i; return 1; }
+BOOL IsMenu(HMENU m) { return m == (HMENU)(uintptr_t)0xABC0; }
 BOOL ClientToScreen(HWND h, POINT *p) { (void)h; (void)p; return 1; }
 BOOL GetWindowRect(HWND h, RECT *r) { r->left = h->x; r->top = h->y; r->right = h->x + h->w; r->bottom = h->y + h->h; return 1; }
 HWND SetFocus(HWND h) { return h; }
@@ -240,6 +242,52 @@ int main(int argc, char **argv) {
     /* 5: cut the line - back to blue */
     { dev_state *s = calloc(1, sizeof *s); main_proc(g_mainw, WM_APP_STATE, J_DISCONNECT, (LPARAM)s); main_proc(g_mainw, WM_APP_DONE, 0, 0); }
     tick(160); g_gl_left = 0; g_gl_next = 999; snprintf(p, sizeof p, "%s_06_cut.ppm", out); frame_out(p);
+    /* themed popups: message box, colour picker, a popup menu */
+    {
+        HDC save = g_screen; struct shim_wnd *keep = g_mainw; PAINTSTRUCT ps_;
+        snprintf(g_msg_title, sizeof g_msg_title, "CONFIRM WRITE");
+        snprintf(g_msg_text, sizeof g_msg_text, "Target: 4 key(s)\nActuation -> 1.20 mm\nRapid trigger ON (0.15 / 0.20 mm)\n\nThis WRITES to the keyboard. CHUM saves a full backup in its 'backups' folder before the first write.");
+        snprintf(g_msg_yes, sizeof g_msg_yes, "WRITE IT"); snprintf(g_msg_no, sizeof g_msg_no, "CANCEL");
+        HWND d = mkw("ChumMsg", 0, 0, 500, 216, NULL, 0);
+        HWND by = mkw("BUTTON", 264, 176, 110, 26, d, ID_MSG_YES), bn = mkw("BUTTON", 382, 176, 110, 26, d, ID_MSG_NO);
+        g_screen = CreateCompatibleDC(NULL); SelectObject(g_screen, CreateCompatibleBitmap(NULL, 500, 216)); g_mainw = d;
+        msg_proc(d, WM_PAINT, 0, 0);
+        HWND bs[2] = { by, bn };
+        for (int i = 0; i < 2; i++) { HDC dc = BeginPaint(bs[i], &ps_); DRAWITEMSTRUCT di; memset(&di, 0, sizeof di); di.CtlID = (UINT)bs[i]->id; di.hwndItem = bs[i]; di.hDC = dc; di.rcItem.right = bs[i]->w; di.rcItem.bottom = bs[i]->h; draw_button(&di); EndPaint(bs[i], &ps_); }
+        snprintf(p, sizeof p, "%s_07a_msgbox.ppm", out); shim_save_ppm(g_screen, p);
+        /* colour picker */
+        g_pick = RGB(46, 155, 255); g_pick_open = 1;
+        HWND pk = mkw("ChumPick", 0, 0, 388, 256, NULL, 0);
+        HWND pe = mkw("EDIT", 130, 182, 100, 24, pk, ID_ASK_EDIT); SetWindowTextA(pe, "#2E9BFF"); g_pick_edit = pe;
+        HWND po = mkw("BUTTON", 166, 216, 98, 26, pk, ID_ASK_OK), pc = mkw("BUTTON", 272, 216, 98, 26, pk, ID_ASK_CANCEL);
+        g_screen = CreateCompatibleDC(NULL); SelectObject(g_screen, CreateCompatibleBitmap(NULL, 388, 256)); g_mainw = pk;
+        pick_proc(pk, WM_PAINT, 0, 0);
+        { HDC dc = BeginPaint(pe, &ps_); RECT r = { 0, 0, pe->w, pe->h }; FillRect(dc, &r, (HBRUSH)pick_proc(pk, WM_CTLCOLOREDIT, (WPARAM)dc, 0)); SelectObject(dc, g_fontb); TextOutA(dc, 4, 4, pe->text, (int)strlen(pe->text)); EndPaint(pe, &ps_); }
+        HWND pb[2] = { po, pc };
+        for (int i = 0; i < 2; i++) { HDC dc = BeginPaint(pb[i], &ps_); DRAWITEMSTRUCT di; memset(&di, 0, sizeof di); di.CtlID = (UINT)pb[i]->id; di.hwndItem = pb[i]; di.hDC = dc; di.rcItem.right = pb[i]->w; di.rcItem.bottom = pb[i]->h; draw_button(&di); EndPaint(pb[i], &ps_); }
+        snprintf(p, sizeof p, "%s_07b_colour.ppm", out); shim_save_ppm(g_screen, p);
+        g_pick_open = 0;
+        /* popup menu: owner-drawn items */
+        g_screen = CreateCompatibleDC(NULL); SelectObject(g_screen, CreateCompatibleBitmap(NULL, 380, 300));
+        g_mtn = 0; int y = 2;
+        struct { const char *t; int flags; int id; } items[] = {
+            { "O  (pos 18)  types O", MF_GRAYED, 0 }, { NULL, MF_SEPARATOR, 0 }, { "Remap to...", 0, KM_REMAP },
+            { "Swap with...  (then click the other key)", 0, KM_SWAP }, { "Disable this key", 0, KM_DISABLE },
+            { "ABNT2  (Windows layout: Portuguese - Brazil)", MF_POPUP, 0xABC0 }, { NULL, MF_SEPARATOR, 0 },
+            { "Reset this key to default", MF_GRAYED, KM_RESET1 }, { "Reset ALL remapped keys (2)", 0, KM_RESETALL },
+            { "List remaps in the terminal", 0, KM_LIST }, { "Undo last swap O <-> P", 0, KM_UNDO } };
+        { RECT bg = { 0, 0, 380, 300 }; fill(g_screen, bg, C_PANEL); frame(g_screen, bg, C_BORDER); }
+        for (unsigned i = 0; i < sizeof items / sizeof items[0]; i++) {
+            DRAWITEMSTRUCT di; memset(&di, 0, sizeof di); di.CtlType = ODT_MENU; di.hDC = g_screen; di.itemID = (UINT)items[i].id;
+            if (items[i].t) { snprintf(g_mtext[g_mtn], sizeof g_mtext[0], "%s", items[i].t); di.itemData = (uintptr_t)(++g_mtn); }
+            di.itemState = (items[i].flags & MF_GRAYED) ? ODS_GRAYED : (i == 3 ? ODS_SELECTED : 0);
+            int hgt = items[i].t ? 22 : 7;
+            di.rcItem.left = 2; di.rcItem.right = 378; di.rcItem.top = y; di.rcItem.bottom = y + hgt; y += hgt;
+            menu_draw(&di);
+        }
+        snprintf(p, sizeof p, "%s_07c_menu.ppm", out); shim_save_ppm(g_screen, p);
+        g_screen = save; g_mainw = keep;
+    }
     puts("frames written");
     return 0;
 }

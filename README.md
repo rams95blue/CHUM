@@ -1,4 +1,4 @@
-# CHUM v1.6
+# CHUM v1.7
 <p align="center">
   <img src="docs/1.png">
   <img src="docs/2.png">
@@ -41,20 +41,44 @@ There's no installer, internet access, updater, autostart, background process or
     - **READ-ONLY:** YC500-chip boards, where CHUM never writes.
   - Once linked, the button becomes **[ CUT THE LINE ]**. It closes the USB channel and the tank goes back to blue. Nothing is written.
 - **[?]:** README.NFO, the full guide.
-- **[♫]:** the built-in score, synthesised in code at startup (no files, no network). **On by default at 25% volume.** Click to toggle. It's an original **old-school cracktro / keygen tune** in tracker style: pulse-wave lead with vibrato and echo, fast tracker arpeggios, a pumping octave bass, a PWM pad and chip-noise drums. It's **adaptive** and follows what CHUM is doing:
+- **[♫]:** sound. Click to cycle **music + interface sounds** (default, 25% volume) → **sounds only** → **silent**. Everything is synthesised in code at startup: no files, no samples, no network.
+  - **The tune** is CHUM's original melody, arranged as an old-school tracker / keygen piece. It has a pulse-wave lead with vibrato and echo, fast tracker arpeggios, a pumping octave bass, a PWM pad, chip bells and noise drums.
+  - **It plays what the screen shows:**
 
-  | When | What you hear |
+  | On screen | In your ears |
   |---|---|
-  | Offline | The intro: pumping bass, tracker arps, light drums and the lead. |
-  | Link up | An upward arp sweep (the "cracked!" moment), then full drums and the PWM pad. |
-  | Writing to the keyboard | A low hit, then four-on-the-floor, a noise riser and 32nd-note arps until it's done. |
+  | Offline: blue, starfield | Dry, bright cracktro intro. |
+  | Link up: the bait hits the water | A splash, a burst of bubbles, the upward "cracked!" arp, then the full band. |
+  | Linked: teal, underwater | The whole mix goes **underwater**: a slowly sweeping low-pass, a wobbling chorus, and bubbles blooping up through it. |
+  | Writing: red, the shark feeds | A bite (snap, thud, crunch), then four-on-the-floor and a riser. The mix saturates, bit-crushes and **throbs at the same rate as the red pulse**. |
+  | The logo glitches | The music stutters and crushes for the length of the burst. |
+  | REMAP tab | Bells and bass, tiptoeing. |
+  | TEST tab | A quiet bed; **every key you press plays a note** in key. |
   | Write OK / swap / failed | Two bleeps / a blip-blop / a buzzy "access denied" drop. |
-  | REMAP tab | Blips and ticks over the bass. |
-  | TEST tab | Bass and arps only. **Every key you press plays a chip bleep.** |
-  | Cut the line | A power-down dive, then back to the intro. |
-  | CHUM not focused, or a prompt open | Muffled and quieter, until you come back. |
+  | Cut the line / quit | A power-down dive while the water drains. |
+  | CHUM not focused, or a prompt open | Muffled and quieter. |
+
+  - **Every button has its own sound:**
+
+  | Button | Sound |
+  |---|---|
+  | ESTABLISH LINK | The throw (whoosh). |
+  | SNIFF | A sonar ping. |
+  | INJECT | A charge-up. |
+  | READ BACK | A scan. |
+  | TRANSMIT | A modem chirp. |
+  | KILL STREAM | A zap. |
+  | BACKUP / RESTORE | A save chime / a rewind. |
+  | Toggles | Up / down. |
+  | Cyclers and sliders | Step in pitch. |
+  | Tabs | A tab blip. |
+  | Picking and dropping keys in REMAP | A pluck up / a pluck down. |
 
   Layer changes land on the beat, so the music never cuts mid-phrase.
+
+- **Popups use the theme too.** The write confirmations, the remap prompt, the colour picker (a swatch grid, or type `#RRGGBB`), the right-click and LAYOUT menus and the README.NFO window all follow the current colours. Only the Windows file Open/Save dialogs for BACKUP / RESTORE stay native.
+
+  <p align="center"><img src="docs/popup-confirm.png" height="200"> <img src="docs/popup-colour.png" height="200"> <img src="docs/popup-menu.png" height="200"></p>
 - **[_] [X]:** minimise and quit. Drag the window by the header.
 
 ### ▓▒░ KEY MAP

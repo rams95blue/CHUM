@@ -37,6 +37,8 @@ HGDIOBJ SelectObject(HDC d, HGDIOBJ g) {
 }
 BOOL DeleteObject(HGDIOBJ g) { struct shim_obj *o = g; if (o && !o->stock) { if (o->type == O_BMP) free(o->px); free(o); } return 1; }
 HGDIOBJ GetStockObject(int i) { return i == NULL_BRUSH ? &S_NULLBR : i == DC_BRUSH ? &S_DCBR : i == DC_PEN ? &S_DCPEN : &S_BLACKBR; }
+HBRUSH CreateSolidBrush(COLORREF c) { struct shim_obj *o = calloc(1, sizeof *o); o->type = O_BRUSH; o->c = c; return o; }
+int ExcludeClipRect(HDC d, int a, int b, int c, int e) { (void)d; (void)a; (void)b; (void)c; (void)e; return 1; }
 HPEN CreatePen(int s, int w, COLORREF c) { (void)s; (void)w; struct shim_obj *o = calloc(1, sizeof *o); o->type = O_PEN; o->c = c; return o; }
 HFONT CreateFontA(int h, int w, int e, int o_, int weight, DWORD i, DWORD u, DWORD so, DWORD cs, DWORD op, DWORD cp, DWORD q, DWORD pf, LPCSTR face) {
     (void)w; (void)e; (void)o_; (void)i; (void)u; (void)so; (void)cs; (void)op; (void)cp; (void)q; (void)pf; (void)face;
@@ -180,6 +182,17 @@ BOOL TextOutA(HDC d, int x, int y, LPCSTR s, int n) { unsigned b[512]; if (n > 5
 BOOL TextOutW(HDC d, int x, int y, LPCWSTR s, int n) { unsigned b[512]; if (n > 512) n = 512; for (int i = 0; i < n; i++) b[i] = (unsigned)s[i]; textw(d, x, y, b, n); return 1; }
 static int drawt(HDC d, unsigned *b, int n, RECT *r, UINT fl) {
     const shim_font_atlas *f = fa(d); int maxc = (r->right - r->left) / f->w;
+    if (fl & 0x10) {                    /* DT_WORDBREAK: newlines + wrap at word boundaries */
+        int y = r->top, i = 0;
+        while (i < n) {
+            int e = i, lastsp = -1;
+            while (e < n && b[e] != '\n' && e - i < maxc) { if (b[e] == ' ') lastsp = e; e++; }
+            if (e < n && b[e] != '\n' && lastsp > i) e = lastsp;
+            textw(d, r->left, y, b + i, e - i); y += f->h + 2;
+            i = e; if (i < n && (b[i] == '\n' || b[i] == ' ')) i++;
+        }
+        return y - r->top;
+    }
     if ((fl & DT_END_ELLIPSIS) && n > maxc && maxc > 3) { n = maxc; b[n - 1] = b[n - 2] = b[n - 3] = '.'; }
     int w = n * f->w, x = r->left, y = r->top;
     if (fl & DT_CENTER) x = r->left + (r->right - r->left - w) / 2; else if (fl & DT_RIGHT) x = r->right - w;

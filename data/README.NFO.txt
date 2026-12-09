@@ -5,7 +5,7 @@
   ╚██████╗██║  ██║╚██████╔╝██║ ╚═╝ ██║
    ╚═════╝╚═╝  ╚═╝ ╚═════╝ ╚═╝     ╚═╝
 
-        C H U M   v1.6   ::   magnetic switch trainer for RY5088 keyboards
+        C H U M   v1.7   ::   magnetic switch trainer for RY5088 keyboards
         ─────────────────────────────────────────────────────────────────
         chum (n.): the bloody bait thrown in the water to pull sharks in.
         this one is for the Attack Shark crowd... and 500+ other boards.
@@ -40,10 +40,12 @@
                  (inject, transmit, kill stream, restore). a paler red,
                  PHANTOM FEED, means the write is a DRY RUN simulation.
  [ CUT THE LINE ] closes the USB channel; the water clears back to blue.
- MUSIC ......... on by default at 25% volume, synthesised in code at start:
-                 an old-school keygen tune (pulse lead, tracker arps, chip
-                 drums) that changes with what you do - link, write, remap,
-                 test (your keys play bleeps), success, failure.
+ SOUND [♫] ..... music + sounds (default, 25%) -> sounds only -> silent.
+                 the tune plays what the screen shows: dry cracktro while
+                 offline, UNDERWATER (filtered, wobbling, bubbles) once
+                 linked, crushed and throbbing while a write feeds the
+                 shark, and it stutters when the logo glitches.
+                 every button has its own sound; TEST keys play notes.
                  the note button in the top bar toggles it.
 
 ╔══════════════════════════════════════════════════════════════════════════╗
@@ -186,5 +188,6 @@
  chum-cli rt on --press 0.15 --release 0.2 --keys WASD --apply
  Without --apply every change is a dry run.
 
- greetz: every keygen musician who ever maxed out a sound card,
-         the shark tank, and rams95 for testing on real hardware.
+ greetz: every tracker musician who ever maxed out a sound card, every
+         switch that chattered at 3 a.m., and every firmware that swore
+         it supported Intl1.

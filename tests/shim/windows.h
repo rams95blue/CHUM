@@ -130,6 +130,13 @@ enum { WM_CREATE = 1, WM_DESTROY = 2, WM_SIZE = 5, WM_PAINT = 0xF, WM_CLOSE = 0x
 #define TPM_RETURNCMD 0x100
 #define TPM_RIGHTBUTTON 2
 #define TPM_NONOTIFY 0x80
+#define MF_OWNERDRAW 0x100
+#define MF_DISABLED 2
+#define ODT_MENU 1
+#define ODS_GRAYED 2
+#define MIM_BACKGROUND 2
+#define MIM_APPLYTOSUBMENUS 0x80000000
+#define WM_MEASUREITEM 0x2C
 
 /* GDI */
 #define NULL_BRUSH 5
@@ -159,6 +166,7 @@ enum { WM_CREATE = 1, WM_DESTROY = 2, WM_SIZE = 5, WM_PAINT = 0xF, WM_CLOSE = 0x
 #define DT_RIGHT 2
 #define DT_VCENTER 4
 #define DT_SINGLELINE 0x20
+#define DT_WORDBREAK 0x10
 #define DT_NOPREFIX 0x800
 #define DT_END_ELLIPSIS 0x8000
 
@@ -168,6 +176,8 @@ typedef struct { BITMAPINFOHEADER bmiHeader; DWORD bmiColors[1]; } BITMAPINFO;
 typedef struct { HDC hdc; BOOL fErase; RECT rcPaint; } PAINTSTRUCT;
 typedef struct { UINT CtlType, CtlID, itemID, itemAction, itemState; HWND hwndItem; HDC hDC; RECT rcItem; uintptr_t itemData; } DRAWITEMSTRUCT;
 typedef struct { DWORD cbSize, dwFlags; HWND hwndTrack; DWORD dwHoverTime; } TRACKMOUSEEVENT;
+typedef struct { UINT CtlType, CtlID, itemID, itemWidth, itemHeight; uintptr_t itemData; } MEASUREITEMSTRUCT;
+typedef struct { DWORD cbSize, fMask, dwStyle; UINT cyMax; HBRUSH hbrBack; DWORD dwContextHelpID; uintptr_t dwMenuData; } MENUINFO;
 typedef struct { HWND hwnd; UINT message; WPARAM wParam; LPARAM lParam; DWORD time; } MSG;
 typedef struct { UINT style; WNDPROC lpfnWndProc; int a, b; HINSTANCE hInstance; HICON hIcon; HCURSOR hCursor; HBRUSH hbrBackground; LPCSTR m; LPCSTR lpszClassName; } WNDCLASSA;
 typedef struct { UINT style; WNDPROC lpfnWndProc; int a, b; HINSTANCE hInstance; HICON hIcon; HCURSOR hCursor; HBRUSH hbrBackground; LPCWSTR m; LPCWSTR lpszClassName; } WNDCLASSW;
@@ -224,7 +234,7 @@ HCURSOR LoadCursor(HINSTANCE, LPCSTR); HICON LoadIconA(HINSTANCE, LPCSTR); int G
 BOOL ChooseColorA(CHOOSECOLORA *); BOOL GetOpenFileNameA(OPENFILENAMEA *); BOOL GetSaveFileNameA(OPENFILENAMEA *);
 BOOL PlaySoundA(LPCSTR, HMODULE, DWORD);
 HMENU CreatePopupMenu(void); BOOL AppendMenuA(HMENU, UINT, UINT_PTR, LPCSTR); BOOL TrackPopupMenu(HMENU, UINT, int, int, int, HWND, const RECT *);
-BOOL DestroyMenu(HMENU); BOOL PeekMessageA(MSG *, HWND, UINT, UINT, UINT); LONG GetMessageTime(void); BOOL GetKeyboardLayoutNameA(LPSTR); BOOL ClientToScreen(HWND, POINT *); BOOL GetWindowRect(HWND, RECT *); HWND SetFocus(HWND); BOOL SetForegroundWindow(HWND); HWND SetCapture(HWND); BOOL ReleaseCapture(void); HWND GetForegroundWindow(void); BOOL IsIconic(HWND);
+BOOL DestroyMenu(HMENU); BOOL SetMenuInfo(HMENU, const MENUINFO *); BOOL IsMenu(HMENU); int ExcludeClipRect(HDC, int, int, int, int); HBRUSH CreateSolidBrush(COLORREF); BOOL PeekMessageA(MSG *, HWND, UINT, UINT, UINT); LONG GetMessageTime(void); BOOL GetKeyboardLayoutNameA(LPSTR); BOOL ClientToScreen(HWND, POINT *); BOOL GetWindowRect(HWND, RECT *); HWND SetFocus(HWND); BOOL SetForegroundWindow(HWND); HWND SetCapture(HWND); BOOL ReleaseCapture(void); HWND GetForegroundWindow(void); BOOL IsIconic(HWND);
 HANDLE CreateThread(void *, size_t, LPTHREAD_START_ROUTINE, LPVOID, DWORD, DWORD *); BOOL CloseHandle(HANDLE);
 DWORD GetTickCount(void); DWORD GetModuleFileNameA(HMODULE, LPSTR, DWORD); BOOL CreateDirectoryA(LPCSTR, void *);
 HMODULE LoadLibraryA(LPCSTR); void *GetProcAddress(HMODULE, LPCSTR);

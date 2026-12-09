@@ -62,8 +62,10 @@ enum {
     ID_SNIFF, ID_KILL, ID_BACKUP, ID_RESTORE, ID_DRY, ID_LOG,
     ID_SEL_ALL, ID_SEL_WASD, ID_SEL_NONE, ID_SEL_INV, ID_MAP,
     ID_HELP, ID_MUSIC, ID_MIN, ID_CLOSE, ID_ASK_OK, ID_ASK_CANCEL, ID_ASK_EDIT, ID_KEYTEST,
-    ID_MODE_TUNE, ID_MODE_REMAP, ID_RM_TO, ID_RM_DISABLE, ID_RM_RESET1, ID_RM_RESETALL, ID_RM_UNDO, ID_RM_LAYOUT, ID_KT_RESET
+    ID_MODE_TUNE, ID_MODE_REMAP, ID_RM_TO, ID_RM_DISABLE, ID_RM_RESET1, ID_RM_RESETALL, ID_RM_UNDO, ID_RM_LAYOUT, ID_KT_RESET,
+    ID_MSG_YES, ID_MSG_NO, ID_POP_CLOSE
 };
+#define TIMER_QUIT 7
 #define WM_APP_MUSIC (WM_APP + 5)
 #define WM_APP_LOG   (WM_APP + 1)
 #define WM_APP_STATE (WM_APP + 2)
@@ -87,7 +89,9 @@ static app_t A;
 static volatile LONG g_busy = 0;
 static dev_state g_state;
 static HWND g_hover = NULL;
-static int g_anim = 0, g_dry = 0, g_rt = 0, g_rainbow = 1, g_music = 1;   /* music on by default (volume 0.25 baked in) */
+static int g_anim = 0, g_dry = 0, g_rt = 0, g_rainbow = 1, g_music = 2;   /* 2 = music + sounds (default, 0.25 volume), 1 = sounds only, 0 = silent */
+static void sfx(int s, int semis) { chum_music_sfx(s, semis); }
+static char g_msg_yes[24], g_msg_no[24]; static int g_pick_open = 0;   /* themed popups */
 static volatile LONG g_wav_ready = 0;
 static int g_feed = 0, g_feed_hold = 0; static float g_feed_lvl = 0; /* 2 = real write, 1 = dry-run write */
 static int g_ratesel = 0, g_lmodesel = 4;
@@ -135,7 +139,7 @@ static const char *help_for(int id) {
     case ID_BRIGHT:   return "BRIGHTNESS: 5 steps. Click or drag on the bar. 0 = dimmest, not off - pick mode 'Off' to switch lighting off.";
     case ID_SPEED:    return "SPEED: animation speed of the lighting effect, 5 steps. Ignored by static modes.";
     case ID_SPECTRUM: return "SPECTRUM: RAINBOW lets the effect cycle colours; MONO uses the single colour from the swatch next to it.";
-    case ID_COLOR:    return "COLOUR: pick the single colour used in MONO mode. Opens the Windows colour picker (blue presets included).";
+    case ID_COLOR:    return "COLOUR: pick the single colour used in MONO mode - a swatch grid, or type #RRGGBB.";
     case ID_TRANSMIT: return "TRANSMIT: writes the lighting mode, brightness, speed and colour to the keyboard.";
     case ID_SNIFF:    return "SNIFF 15s: listens to the keyboard's hidden vendor channels while you type, to see if it streams key data on the side. Read-only.";
     case ID_KILL:     return "KILL STREAM: tells the keyboard to stop its analog key-travel stream (command 0x1B 00), closing that side channel.";
@@ -158,7 +162,7 @@ static const char *help_for(int id) {
     case ID_KT_RESET:   return "CLEAR: forget which keys were seen, to start a new sweep.";
     case ID_MAP:      return "KEY MAP: click to select keys. RIGHT-CLICK a key: remap / swap / ABNT2 / reset / undo. Bars = actuation depth, RT = rapid trigger, amber tag = remapped.";
     case ID_HELP:     return "README.NFO: full guide to every feature, plus what CHUM does and does not do.";
-    case ID_MUSIC:    return "MUSIC: on by default at 25% volume. Toggles the built-in chiptune (synthesised in code at startup, no files, no network).";
+    case ID_MUSIC:    return "SOUND: music + interface sounds (default, 25% volume) -> sounds only -> silent. All synthesised in code, no files, no network.";
     case ID_MIN:      return "Minimise CHUM.";
     case ID_CLOSE:    return "Quit CHUM. Nothing keeps running in the background.";
     case ID_LOG:      return "TERMINAL: every action and every packet decision is logged here.";
@@ -549,6 +553,7 @@ static void glitch_tick(void) {
     if (--g_gl_next > 0) return;
     g_gl_left = 3 + rand() % 12;
     g_gl_pow = frand(0.3f, 1.0f) + g_tb * 0.3f;
+    if (g_gl_pow > 0.72f) chum_music_glitch(g_gl_left * 33, g_gl_pow);       /* the music glitches with the logo */
     g_gl_next = g_tb > 0.2f ? 12 + rand() % 50 : 40 + rand() % 140;
 }
 /* the CHUM logo: clean most of the time, then a random burst of RGB split, displaced / dropped / repeated slices,
@@ -643,12 +648,14 @@ static void paint_header(HDC dc, RECT cr) {
 
 /* ------------------------------------------------------------------ INFO line + sine scroller */
 static const char SCROLL[] =
-    "      CHUM v1.6 ... greetings to every tracker, cracker and keygen composer who made the 90s sound like this ... REMAP tab: click a key, click another, they swap ... ... a little bait for the shark tank ... magnetic switch trainer for RY5088 keyboards ... "
-    "rapid trigger  *  actuation  *  release  *  dead zones  *  8 kHz polling  *  lighting  *  backups ... "
-    "no telemetry, no installer, no updater, no autostart, no firmware flashing ... "
-    "everything is read first, backed up, then written and verified ... "
-    "526 boards in the catalogue ... link up and the chum hits the water, write and the shark feeds ... greetz to every keygen musician who ever maxed out a sound card ... "
-    "coded for rams95 ... stay hydrated, sharks ...      ";
+    "      CHUM v1.7 ... the keyboard tuner that never phones home, mostly because it has nobody to call ... "
+    "link up and the bait hits the water, write and the shark eats ... "
+    "rapid trigger * actuation * dead zones * 8 kHz polling, because 1 kHz was clearly what was holding your aim back ... "
+    "no telemetry, no installer, no updater, no autostart, no cloud account, no 'experience' ... "
+    "every change is backed up first, so you can undo bad decisions faster than you made them ... "
+    "swap O and P and watch everyone who borrows your keyboard question reality ... "
+    "526 boards in the catalogue and not one of them asked you to log in ... the music is synthesised in code, no samples were harmed ... "
+    "if a key chatters it is not haunted, raise the debounce ... the fin you see is decorative, probably ... stay hydrated, sharks ...      ";
 
 static void paint_bottom(HDC dc, RECT cr) {
     RECT ib = { 0, S(758), cr.right, S(778) };
@@ -1229,14 +1236,15 @@ static LRESULT CALLBACK map_proc(HWND h, UINT m, WPARAM w, LPARAM l) {
                 snprintf(g_info, sizeof g_info, "REMAP: press ESTABLISH LINK first - remaps are written into the keyboard itself.");
                 PostMessageA(g_main, WM_APP_HOVER, 1, 0); return 0;
             }
-            if (g_swap_from < 0) { g_swap_from = p; g_drag = 1; g_drag_moved = 0; g_drag_x = x; g_drag_y = y; SetCapture(h); }
-            else if (p == g_swap_from) g_swap_from = -1;                       /* click it again: drop */
+            if (g_swap_from < 0) { g_swap_from = p; g_drag = 1; g_drag_moved = 0; g_drag_x = x; g_drag_y = y; SetCapture(h); sfx(SND_PICK, 0); }
+            else if (p == g_swap_from) { g_swap_from = -1; sfx(SND_DROP, 0); }   /* click it again: drop */
             else { int from = g_swap_from; g_swap_from = -1; start_keymap(KM_SWAP, from, p, NULL, 0); }
             describe_key(k, g_info, sizeof g_info); PostMessageA(g_main, WM_APP_HOVER, 1, 0);
             InvalidateRect(h, NULL, FALSE);
             return 0;
         }
         *key_sel(k) = !*key_sel(k);
+        sfx(SND_SELECT, *key_sel(k) ? 5 : -5);
         describe_key(k, g_info, sizeof g_info);
         InvalidateRect(h, NULL, FALSE); PostMessageA(g_main, WM_APP_HOVER, 1, 0);
         return 0; }
@@ -1291,7 +1299,10 @@ static void button_text(int id, char *b, size_t n) {
     case ID_MUSIC:    b[0] = 0; break;   /* drawn as a wide glyph below */
     case ID_MIN:      snprintf(b, n, "_"); break;
     case ID_CLOSE:    snprintf(b, n, "X"); break;
-    case ID_ASK_OK:   snprintf(b, n, g_dry ? "SIMULATE" : "WRITE"); break;
+    case ID_ASK_OK:   snprintf(b, n, g_pick_open ? "USE IT" : g_dry ? "SIMULATE" : "WRITE"); break;
+    case ID_MSG_YES:  snprintf(b, n, "%s", g_msg_yes); break;
+    case ID_MSG_NO:   snprintf(b, n, "%s", g_msg_no); break;
+    case ID_POP_CLOSE: snprintf(b, n, "CLOSE"); break;
     case ID_ASK_CANCEL: snprintf(b, n, "CANCEL"); break;
     default: b[0] = 0;
     }
@@ -1329,7 +1340,7 @@ static void draw_button(DRAWITEMSTRUCT *d) {
     SelectObject(dc, g_fontb); SetBkMode(dc, TRANSPARENT);
     SetTextColor(dc, dis ? C_DIM : (hot || on) ? C_HOT : C_ICE);
     RECT tr = r; if (down) OffsetRect(&tr, 1, 1);
-    if (id == ID_MUSIC) DrawTextW(dc, g_music ? L"\x266B ON" : L"\x266B", -1, &tr, DT_SINGLELINE | DT_VCENTER | DT_CENTER);
+    if (id == ID_MUSIC) DrawTextW(dc, g_music == 2 ? L"\x266B ON" : g_music == 1 ? L"FX" : L"OFF", -1, &tr, DT_SINGLELINE | DT_VCENTER | DT_CENTER);
     else DrawTextA(dc, b, -1, &tr, DT_SINGLELINE | DT_VCENTER | DT_CENTER);
 }
 
@@ -1373,7 +1384,9 @@ static LRESULT CALLBACK seg_proc(HWND h, UINT m, WPARAM w, LPARAM l) {
             if (!(w & MK_LBUTTON)) break;
         }
         { RECT r; GetClientRect(h, &r); int v = GET_X_LPARAM(l) * 5 / (r.right ? r.right : 1);
-          if (v < 0) { v = 0; } if (v > 4) { v = 4; } SetWindowLongPtrA(h, GWLP_USERDATA, v); InvalidateRect(h, NULL, FALSE); }
+          if (v < 0) { v = 0; } if (v > 4) { v = 4; }
+          if (v != (int)GetWindowLongPtrA(h, GWLP_USERDATA)) sfx(SND_STEP, v * 2 + (GetDlgCtrlID(h) == ID_SPEED ? 5 : 0));
+          SetWindowLongPtrA(h, GWLP_USERDATA, v); InvalidateRect(h, NULL, FALSE); }
         return 0;
     case WM_ERASEBKGND: return 1;
     }
@@ -1448,24 +1461,191 @@ static void apply_state_to_ui(void) {
 
 static double edit_val(HWND e) { char b[32]; GetWindowTextA(e, b, sizeof b); for (char *p = b; *p; p++) if (*p == ',') *p = '.'; return atof(b); }
 
+static int chum_msgbox(const char *title, const char *text, const char *yes, const char *no);
 static int confirm(const char *what) {
     if (g_dry) return 1;
     char m[700];
-    snprintf(m, sizeof m, "%s\n\nThis WRITES to the keyboard. CHUM saves a full backup in its 'backups' folder before the first write.\n\nProceed?", what);
-    return MessageBoxA(g_main, m, "CHUM :: confirm write", MB_YESNO | MB_ICONWARNING | MB_DEFBUTTON2) == IDYES;
+    snprintf(m, sizeof m, "%s\n\nThis WRITES to the keyboard. CHUM saves a full backup in its 'backups' folder before the first write.", what);
+    return chum_msgbox("CONFIRM WRITE", m, "WRITE IT", "CANCEL");
 }
 
-static void toggle_music(void) { g_music = !g_music; chum_music_enable(g_music); }
+static void toggle_music(void) { g_music = (g_music + 2) % 3; chum_music_enable(g_music == 2, g_music >= 1); if (g_music) sfx(g_music == 2 ? SND_ON : SND_OFF, 0); }
 /* the score is synthesised once on a background thread at startup (~0.6 s), then mixed live */
 static DWORD WINAPI music_thread(LPVOID p) {
     (void)p;
-    chum_music_enable(g_music);
+    chum_music_enable(g_music == 2, g_music >= 1);
     if (chum_music_start()) InterlockedExchange(&g_wav_ready, 1);
     PostMessageA(g_main, WM_APP_MUSIC, 0, 0);
     return 0;
 }
 
 static void show_nfo(void);
+/* ------------------------------------------------------------------ themed popups: shared frame */
+static void popup_frame(HDC dc, RECT r, const char *title) {
+    fill(dc, r, C_PANEL); frame(dc, r, C_ACCENT); RECT i = r; InflateRect(&i, -S(3), -S(3)); frame(dc, i, C_BORDER2);
+    RECT tb = { 0, 0, r.right, S(26) }; vgrad(dc, tb, mix(C_VOID, C_ACCENT, 0.35), C_PANEL);
+    textA(dc, 14, 6, title, C_ICE, g_fontb);
+}
+static int modal_loop(HWND d, volatile int *done) {
+    EnableWindow(g_main, FALSE);
+    MSG msg; int quit = 0;
+    while (!*done) {
+        int r = GetMessageA(&msg, NULL, 0, 0);
+        if (r <= 0) { quit = 1; break; }
+        TranslateMessage(&msg); DispatchMessageA(&msg);
+    }
+    EnableWindow(g_main, TRUE); SetForegroundWindow(g_main);
+    DestroyWindow(d);
+    if (quit) PostQuitMessage(0);
+    return !quit;
+}
+/* message box */
+static char g_msg_title[96], g_msg_text[900];
+static volatile int g_msg_done, g_msg_ok;
+static LRESULT CALLBACK msg_proc(HWND h, UINT m, WPARAM w, LPARAM l) {
+    switch (m) {
+    case WM_PAINT: {
+        PAINTSTRUCT ps; HDC dc = BeginPaint(h, &ps); RECT r; GetClientRect(h, &r);
+        popup_frame(dc, r, g_msg_title);
+        RECT tr = { S(18), S(38), r.right - S(18), r.bottom - S(48) };
+        SelectObject(dc, g_font); SetTextColor(dc, C_TEXT); SetBkMode(dc, TRANSPARENT);
+        DrawTextA(dc, g_msg_text, -1, &tr, DT_LEFT | DT_TOP | DT_WORDBREAK | DT_NOPREFIX);
+        EndPaint(h, &ps); return 0; }
+    case WM_ERASEBKGND: return 1;
+    case WM_NCHITTEST: { LRESULT r = DefWindowProcA(h, m, w, l); return r == HTCLIENT ? HTCAPTION : r; }
+    case WM_DRAWITEM: draw_button((DRAWITEMSTRUCT *)l); return TRUE;
+    case WM_COMMAND:
+        if (LOWORD(w) == ID_MSG_YES) { g_msg_ok = 1; g_msg_done = 1; }
+        else if (LOWORD(w) == ID_MSG_NO) g_msg_done = 1;
+        return 0;
+    case WM_KEYDOWN: if (w == VK_ESCAPE) g_msg_done = 1; else if (w == VK_RETURN) { g_msg_ok = 1; g_msg_done = 1; } return 0;
+    case WM_CLOSE: g_msg_done = 1; return 0;
+    }
+    return DefWindowProcA(h, m, w, l);
+}
+/* returns 1 for yes. no = NULL shows a single OK button. */
+static int chum_msgbox(const char *title, const char *text, const char *yes, const char *no) {
+    snprintf(g_msg_title, sizeof g_msg_title, "%s", title); snprintf(g_msg_text, sizeof g_msg_text, "%s", text);
+    snprintf(g_msg_yes, sizeof g_msg_yes, "%s", yes); snprintf(g_msg_no, sizeof g_msg_no, "%s", no ? no : "");
+    int lines = 1; for (const char *q = text; *q; q++) lines += *q == '\n';
+    RECT mr; GetWindowRect(g_main, &mr);
+    int w = S(500), hh = S(96) + S(15) * (lines + 2), x = (mr.left + mr.right - w) / 2, y = mr.top + S(200);
+    HWND d = CreateWindowExA(0, "ChumMsg", title, WS_POPUP | WS_VISIBLE, x, y, w, hh, g_main, NULL, g_inst, NULL);
+    if (!d) return 0;
+    int bw = S(110);
+    if (no) {
+        CreateWindowA("BUTTON", "", WS_CHILD | WS_VISIBLE | BS_OWNERDRAW, w - S(18) - bw * 2 - S(8), hh - S(40), bw, S(26), d, (HMENU)(INT_PTR)ID_MSG_YES, g_inst, NULL);
+        CreateWindowA("BUTTON", "", WS_CHILD | WS_VISIBLE | BS_OWNERDRAW, w - S(18) - bw, hh - S(40), bw, S(26), d, (HMENU)(INT_PTR)ID_MSG_NO, g_inst, NULL);
+    } else CreateWindowA("BUTTON", "", WS_CHILD | WS_VISIBLE | BS_OWNERDRAW, w - S(18) - bw, hh - S(40), bw, S(26), d, (HMENU)(INT_PTR)ID_MSG_YES, g_inst, NULL);
+    sfx(SND_ALERT, 0);
+    SetFocus(d);
+    g_msg_done = 0; g_msg_ok = 0;
+    modal_loop(d, &g_msg_done);
+    sfx(g_msg_ok ? SND_ON : SND_OFF, 0);
+    return g_msg_ok;
+}
+/* colour picker */
+static COLORREF g_pick; static volatile int g_pick_done, g_pick_ok; static HWND g_pick_edit;
+static COLORREF swatch(int i) {          /* 4 rows x 8: three brightness rows of hues + a grey ramp */
+    if (i >= 24) { int v = (i - 24) * 255 / 7; return RGB(v, v, v); }
+    static const int HUE[8][3] = { {255,40,40},{255,150,20},{255,230,40},{60,230,80},{30,230,220},{46,155,255},{120,70,255},{240,60,200} };
+    const int *c = HUE[i % 8]; double k = i < 8 ? 1.0 : i < 16 ? 0.62 : 0.32;
+    if (i >= 8 && i < 16) return RGB((int)(c[0] * k), (int)(c[1] * k), (int)(c[2] * k));
+    if (i < 8) return RGB(c[0], c[1], c[2]);
+    return RGB((int)(c[0] + (255 - c[0]) * 0.55), (int)(c[1] + (255 - c[1]) * 0.55), (int)(c[2] + (255 - c[2]) * 0.55));
+}
+static RECT swatch_rect(int i) { RECT r = { S(18 + (i % 8) * 44), S(40 + (i / 8) * 34), S(18 + (i % 8) * 44 + 38), S(40 + (i / 8) * 34 + 28) }; return r; }
+static void pick_sync_edit(void) { char b[16]; snprintf(b, sizeof b, "#%02X%02X%02X", GetRValue(g_pick), GetGValue(g_pick), GetBValue(g_pick)); SetWindowTextA(g_pick_edit, b); }
+static LRESULT CALLBACK pick_proc(HWND h, UINT m, WPARAM w, LPARAM l) {
+    switch (m) {
+    case WM_PAINT: {
+        PAINTSTRUCT ps; HDC dc = BeginPaint(h, &ps); RECT r; GetClientRect(h, &r);
+        popup_frame(dc, r, "COLOUR  ::  pick one, or type #RRGGBB");
+        for (int i = 0; i < 32; i++) {
+            RECT sr = swatch_rect(i); fill(dc, sr, swatch(i));
+            frame(dc, sr, swatch(i) == g_pick ? C_HOT : C_BORDER2);
+            if (swatch(i) == g_pick) { RECT g = sr; InflateRect(&g, 2, 2); frame(dc, g, C_CYAN); }
+        }
+        RECT pv = { S(18), S(180), S(120), S(208) }; fill(dc, pv, g_pick); frame(dc, pv, C_ICE);
+        EndPaint(h, &ps); return 0; }
+    case WM_ERASEBKGND: return 1;
+    case WM_NCHITTEST: { LRESULT r = DefWindowProcA(h, m, w, l); if (r != HTCLIENT) return r;
+        POINT pt = { GET_X_LPARAM(l), GET_Y_LPARAM(l) }; ScreenToClient(h, &pt); return pt.y < S(26) ? HTCAPTION : HTCLIENT; }
+    case WM_LBUTTONDOWN: {
+        POINT pt = { GET_X_LPARAM(l), GET_Y_LPARAM(l) };
+        for (int i = 0; i < 32; i++) { RECT sr = swatch_rect(i); if (PtInRect(&sr, pt)) { g_pick = swatch(i); pick_sync_edit(); sfx(SND_STEP, (i % 8) * 2 - (i / 8) * 3); InvalidateRect(h, NULL, FALSE); } }
+        return 0; }
+    case WM_CTLCOLOREDIT: { HDC dc = (HDC)w; SetTextColor(dc, C_CYAN); SetBkColor(dc, C_DEEP); SetDCBrushColor(dc, C_DEEP); return (LRESULT)GetStockObject(DC_BRUSH); }
+    case WM_DRAWITEM: draw_button((DRAWITEMSTRUCT *)l); return TRUE;
+    case WM_COMMAND:
+        if (LOWORD(w) == ID_ASK_EDIT && HIWORD(w) == EN_CHANGE) {
+            char b[16]; GetWindowTextA(g_pick_edit, b, sizeof b); const char *q = b[0] == '#' ? b + 1 : b;
+            if (strlen(q) == 6) { unsigned v = (unsigned)strtoul(q, NULL, 16); g_pick = RGB((v >> 16) & 255, (v >> 8) & 255, v & 255); InvalidateRect(h, NULL, FALSE); }
+        } else if (LOWORD(w) == ID_ASK_OK) { g_pick_ok = 1; g_pick_done = 1; }
+        else if (LOWORD(w) == ID_ASK_CANCEL) g_pick_done = 1;
+        return 0;
+    case WM_CLOSE: g_pick_done = 1; return 0;
+    }
+    return DefWindowProcA(h, m, w, l);
+}
+static int chum_pick_colour(COLORREF *c) {
+    g_pick = *c;
+    RECT mr; GetWindowRect(g_main, &mr);
+    int w = S(388), hh = S(256), x = (mr.left + mr.right - w) / 2, y = mr.top + S(220);
+    HWND d = CreateWindowExA(0, "ChumPick", "CHUM colour", WS_POPUP | WS_VISIBLE, x, y, w, hh, g_main, NULL, g_inst, NULL);
+    if (!d) return 0;
+    g_pick_edit = CreateWindowExA(0, "EDIT", "", WS_CHILD | WS_VISIBLE | ES_AUTOHSCROLL, S(130), S(182), S(100), S(24), d, (HMENU)(INT_PTR)ID_ASK_EDIT, g_inst, NULL);
+    SendMessageA(g_pick_edit, WM_SETFONT, (WPARAM)g_fontb, TRUE); pick_sync_edit();
+    CreateWindowA("BUTTON", "", WS_CHILD | WS_VISIBLE | BS_OWNERDRAW, w - S(18) - S(196) - S(8), hh - S(40), S(98), S(26), d, (HMENU)(INT_PTR)ID_ASK_OK, g_inst, NULL);
+    CreateWindowA("BUTTON", "", WS_CHILD | WS_VISIBLE | BS_OWNERDRAW, w - S(18) - S(98), hh - S(40), S(98), S(26), d, (HMENU)(INT_PTR)ID_ASK_CANCEL, g_inst, NULL);
+    sfx(SND_MENU, 0);
+    g_pick_done = 0; g_pick_ok = 0; g_pick_open = 1;
+    modal_loop(d, &g_pick_done);
+    g_pick_open = 0;
+    sfx(g_pick_ok ? SND_ON : SND_OFF, 0);
+    if (g_pick_ok) *c = g_pick;
+    return g_pick_ok;
+}
+/* popup menus drawn in the theme (owner-draw items) */
+static char g_mtext[96][100]; static int g_mtn = 0; static HBRUSH g_brMenu;
+static void madd(HMENU m, UINT flags, UINT_PTR id, const char *text) {
+    if (flags & MF_SEPARATOR) { AppendMenuA(m, MF_OWNERDRAW | MF_DISABLED, 0, (LPCSTR)(uintptr_t)0); return; }
+    if (g_mtn >= 96) g_mtn = 0;
+    snprintf(g_mtext[g_mtn], sizeof g_mtext[0], "%s", text ? text : "");
+    AppendMenuA(m, (flags & (MF_GRAYED | MF_POPUP)) | MF_OWNERDRAW, id, (LPCSTR)(uintptr_t)(g_mtn + 1));
+    g_mtn++;
+}
+static HMENU mnew(void) {
+    HMENU m = CreatePopupMenu();
+    if (g_brMenu) DeleteObject(g_brMenu);
+    g_brMenu = CreateSolidBrush(C_PANEL);
+    MENUINFO mi; memset(&mi, 0, sizeof mi); mi.cbSize = sizeof mi; mi.fMask = MIM_BACKGROUND | MIM_APPLYTOSUBMENUS; mi.hbrBack = g_brMenu;
+    SetMenuInfo(m, &mi);
+    return m;
+}
+static void menu_measure(MEASUREITEMSTRUCT *mi) {
+    int idx = (int)mi->itemData;
+    if (!idx) { mi->itemWidth = S(10); mi->itemHeight = S(7); return; }
+    HDC dc = GetDC(g_main); HGDIOBJ o = SelectObject(dc, g_font); SIZE z;
+    GetTextExtentPoint32A(dc, g_mtext[idx - 1], (int)strlen(g_mtext[idx - 1]), &z);
+    SelectObject(dc, o); ReleaseDC(g_main, dc);
+    mi->itemWidth = (UINT)(z.cx + S(36)); mi->itemHeight = (UINT)S(22);
+}
+static void menu_draw(DRAWITEMSTRUCT *d) {
+    int idx = (int)d->itemData; RECT r = d->rcItem; HDC dc = d->hDC;
+    if (!idx) { fill(dc, r, C_PANEL); hline(dc, r.left + S(8), r.right - S(8), (r.top + r.bottom) / 2, C_BORDER2); return; }
+    int sel = (d->itemState & ODS_SELECTED) && !(d->itemState & ODS_GRAYED), gray = d->itemState & ODS_GRAYED;
+    fill(dc, r, sel ? mix(C_PANEL, C_ACCENT, 0.35) : C_PANEL);
+    if (sel) { RECT bar = { r.left, r.top + S(3), r.left + S(3), r.bottom - S(3) }; fill(dc, bar, C_CYAN); }
+    RECT tr = { r.left + S(14), r.top, r.right - S(20), r.bottom };
+    SelectObject(dc, g_font); SetBkMode(dc, TRANSPARENT); SetTextColor(dc, gray ? C_DIM : sel ? C_HOT : C_TEXT);
+    DrawTextA(dc, g_mtext[idx - 1], -1, &tr, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
+    if (d->itemID > 0 && IsMenu((HMENU)(uintptr_t)d->itemID)) {          /* a submenu: draw our own arrow */
+        RECT ar = { r.right - S(18), r.top, r.right - S(4), r.bottom }; DrawTextA(dc, ">", -1, &ar, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+    }
+    ExcludeClipRect(dc, r.left, r.top, r.right, r.bottom);      /* keep Windows from painting its own arrow on top */
+}
+
 
 
 /* ------------------------------------------------------------------ remap: target prompt (small modal window) */
@@ -1519,6 +1699,7 @@ static int ask_target(char *buf, size_t n) {
     CreateWindowA("BUTTON", "", WS_CHILD | WS_VISIBLE | BS_OWNERDRAW, S(364), S(140), S(100), S(26), d, (HMENU)(INT_PTR)ID_ASK_CANCEL, g_inst, NULL);
     EnableWindow(g_main, FALSE);
     SetFocus(g_ask_edit);
+    sfx(SND_MENU, 0);
     g_ask_done = 0; g_ask_ok = 0;
     MSG msg; int quit = 0;
     while (!g_ask_done) {
@@ -1529,6 +1710,7 @@ static int ask_target(char *buf, size_t n) {
     EnableWindow(g_main, TRUE); SetForegroundWindow(g_main);
     DestroyWindow(d);
     if (quit) { PostQuitMessage(0); return 0; }
+    sfx(g_ask_ok ? SND_ON : SND_OFF, 0);
     if (g_ask_ok) snprintf(buf, n, "%s", g_ask_buf);
     return g_ask_ok;
 }
@@ -1560,9 +1742,8 @@ static void do_remap(int p, const uint8_t cfg[4]) {
     const uint8_t *cur = g_state.base + p * 4;
     int force = 0;
     if (cur[0] == 10 && cur[1] == 1 && !(cfg[0] == 10 && cfg[1] == 1) && count_fn_live() <= 1) {
-        if (MessageBoxA(g_main, "This is the only Fn key on this profile.\n\nRemapping it removes every Fn shortcut (media keys, profile and "
-                        "lighting combos) until you undo it, reset it, or restore a backup.\n\nRemap it anyway?",
-                        "CHUM - last Fn key", MB_YESNO | MB_ICONWARNING | MB_DEFBUTTON2) != IDYES) return;
+        if (!chum_msgbox("LAST Fn KEY", "This is the only Fn key on this profile.\n\nRemapping it removes every Fn shortcut (media keys, profile and "
+                         "lighting combos) until you undo it, reset it, or restore a backup.", "REMAP ANYWAY", "KEEP Fn")) return;
         force = 1;
     }
     start_keymap(KM_REMAP, p, 0, cfg, force);
@@ -1580,29 +1761,29 @@ static void key_menu(int k, POINT spt) {
     snprintf(head, sizeof head, "%s  (pos %d)  types %s%s", nm, p, cur, g_dry ? "   [DRY RUN]" : "");
     const uint8_t *def = def_matrix();
     int rem = is_remapped(p), nrem = count_remaps(), slash = find_phys(0x38);
-    HMENU mn = CreatePopupMenu(), ab = CreatePopupMenu();
-    AppendMenuA(mn, MF_STRING | MF_GRAYED, 0, head);
-    AppendMenuA(mn, MF_SEPARATOR, 0, NULL);
-    AppendMenuA(mn, MF_STRING, KM_REMAP, "Remap to...");
-    AppendMenuA(mn, MF_STRING, KM_SWAP, "Swap with...  (then click the other key)");
-    AppendMenuA(mn, MF_STRING, KM_DISABLE, "Disable this key");
-    AppendMenuA(ab, MF_STRING, KM_ABNT_SLASH, "This key types  / ?    (Intl1, 0x87)");
-    AppendMenuA(ab, MF_STRING, KM_ABNT_ALTGR, "This key types  /      (AltGr+Q, always works)");
-    AppendMenuA(ab, MF_STRING, KM_ABNT_BSL, "This key types  \\ |    (NonUSBackslash, 0x64)");
-    AppendMenuA(ab, MF_STRING, KM_ABNT_SEMI, "This key types  ; :    (the ANSI slash code)");
-    AppendMenuA(ab, MF_STRING, KM_ANY_SLASH, "This key types  /  in ANY layout (numpad slash, no ?)");
-    AppendMenuA(ab, MF_SEPARATOR, 0, NULL);
-    AppendMenuA(ab, MF_STRING | (slash < 0 ? MF_GRAYED : 0), KM_QUICK_ABNT2, "Quick fix: printed '/' key types  / ?  (ABNT2)");
-    AppendMenuA(ab, MF_STRING | (slash < 0 ? MF_GRAYED : 0), KM_QUICK_ANY, "Quick fix: printed '/' key types  /  in every layout");
-    AppendMenuA(mn, MF_POPUP, (UINT_PTR)ab, "ABNT2  (Windows layout: Portuguese - Brazil)");
-    AppendMenuA(mn, MF_SEPARATOR, 0, NULL);
-    AppendMenuA(mn, MF_STRING | (rem ? 0 : MF_GRAYED), KM_RESET1, "Reset this key to default");
+    HMENU mn = mnew(), ab = mnew();
+    madd(mn, MF_STRING | MF_GRAYED, 0, head);
+    madd(mn, MF_SEPARATOR, 0, NULL);
+    madd(mn, MF_STRING, KM_REMAP, "Remap to...");
+    madd(mn, MF_STRING, KM_SWAP, "Swap with...  (then click the other key)");
+    madd(mn, MF_STRING, KM_DISABLE, "Disable this key");
+    madd(ab, MF_STRING, KM_ABNT_SLASH, "This key types  / ?    (Intl1, 0x87)");
+    madd(ab, MF_STRING, KM_ABNT_ALTGR, "This key types  /      (AltGr+Q, always works)");
+    madd(ab, MF_STRING, KM_ABNT_BSL, "This key types  \\ |    (NonUSBackslash, 0x64)");
+    madd(ab, MF_STRING, KM_ABNT_SEMI, "This key types  ; :    (the ANSI slash code)");
+    madd(ab, MF_STRING, KM_ANY_SLASH, "This key types  /  in ANY layout (numpad slash, no ?)");
+    madd(ab, MF_SEPARATOR, 0, NULL);
+    madd(ab, MF_STRING | (slash < 0 ? MF_GRAYED : 0), KM_QUICK_ABNT2, "Quick fix: printed '/' key types  / ?  (ABNT2)");
+    madd(ab, MF_STRING | (slash < 0 ? MF_GRAYED : 0), KM_QUICK_ANY, "Quick fix: printed '/' key types  /  in every layout");
+    madd(mn, MF_POPUP, (UINT_PTR)ab, "ABNT2  (Windows layout: Portuguese - Brazil)");
+    madd(mn, MF_SEPARATOR, 0, NULL);
+    madd(mn, MF_STRING | (rem ? 0 : MF_GRAYED), KM_RESET1, "Reset this key to default");
     char ra[64]; snprintf(ra, sizeof ra, "Reset ALL remapped keys (%d)", nrem);
-    AppendMenuA(mn, MF_STRING | (def && nrem ? 0 : MF_GRAYED), KM_RESETALL, ra);
-    AppendMenuA(mn, MF_STRING, KM_LIST, "List remaps in the terminal");
+    madd(mn, MF_STRING | (def && nrem ? 0 : MF_GRAYED), KM_RESETALL, ra);
+    madd(mn, MF_STRING, KM_LIST, "List remaps in the terminal");
     if (g_nundo) snprintf(undo, sizeof undo, "Undo last %s", g_undo_what); else snprintf(undo, sizeof undo, "Undo  (nothing to undo)");
-    AppendMenuA(mn, MF_STRING | (g_nundo ? 0 : MF_GRAYED), KM_UNDO, undo);
-    SetForegroundWindow(g_main);
+    madd(mn, MF_STRING | (g_nundo ? 0 : MF_GRAYED), KM_UNDO, undo);
+    SetForegroundWindow(g_main); sfx(SND_MENU, 0);
     int cmd = (int)TrackPopupMenu(mn, TPM_RETURNCMD | TPM_RIGHTBUTTON | TPM_NONOTIFY, spt.x, spt.y, 0, g_main, NULL);
     DestroyMenu(mn);
     do_key_cmd(cmd, p);
@@ -1651,22 +1832,22 @@ static void do_key_cmd(int cmd, int p) {
 
 static void layout_menu(void) {
     int p = g_swap_from, slash = find_phys(0x38);
-    HMENU mn = CreatePopupMenu(); char t[96];
+    HMENU mn = mnew(); char t[96];
     if (p >= 0) { char nm[24]; phys_name(p, nm, sizeof nm); snprintf(t, sizeof t, "picked key: %s", nm); }
     else snprintf(t, sizeof t, "no key picked - the first five need one");
-    AppendMenuA(mn, MF_STRING | MF_GRAYED, 0, t);
-    AppendMenuA(mn, MF_SEPARATOR, 0, NULL);
+    madd(mn, MF_STRING | MF_GRAYED, 0, t);
+    madd(mn, MF_SEPARATOR, 0, NULL);
     UINT g = p >= 0 ? 0 : MF_GRAYED;
-    AppendMenuA(mn, MF_STRING | g, KM_ABNT_SLASH, "ABNT2: picked key types  / ?    (Intl1)");
-    AppendMenuA(mn, MF_STRING | g, KM_ABNT_ALTGR, "ABNT2: picked key types  /      (AltGr+Q)");
-    AppendMenuA(mn, MF_STRING | g, KM_ABNT_BSL, "ABNT2: picked key types  \\ |    (NonUSBackslash)");
-    AppendMenuA(mn, MF_STRING | g, KM_ABNT_SEMI, "ABNT2: picked key types  ; :    (ANSI slash code)");
-    AppendMenuA(mn, MF_STRING | g, KM_ANY_SLASH, "ANY layout: picked key types  /  (numpad slash)");
-    AppendMenuA(mn, MF_SEPARATOR, 0, NULL);
-    AppendMenuA(mn, MF_STRING | (slash < 0 ? MF_GRAYED : 0), KM_QUICK_ABNT2, "Quick fix for ABNT2: printed '/' types  / ?");
-    AppendMenuA(mn, MF_STRING | (slash < 0 ? MF_GRAYED : 0), KM_QUICK_ANY, "Quick fix for ANY layout: printed '/' types  /");
+    madd(mn, MF_STRING | g, KM_ABNT_SLASH, "ABNT2: picked key types  / ?    (Intl1)");
+    madd(mn, MF_STRING | g, KM_ABNT_ALTGR, "ABNT2: picked key types  /      (AltGr+Q)");
+    madd(mn, MF_STRING | g, KM_ABNT_BSL, "ABNT2: picked key types  \\ |    (NonUSBackslash)");
+    madd(mn, MF_STRING | g, KM_ABNT_SEMI, "ABNT2: picked key types  ; :    (ANSI slash code)");
+    madd(mn, MF_STRING | g, KM_ANY_SLASH, "ANY layout: picked key types  /  (numpad slash)");
+    madd(mn, MF_SEPARATOR, 0, NULL);
+    madd(mn, MF_STRING | (slash < 0 ? MF_GRAYED : 0), KM_QUICK_ABNT2, "Quick fix for ABNT2: printed '/' types  / ?");
+    madd(mn, MF_STRING | (slash < 0 ? MF_GRAYED : 0), KM_QUICK_ANY, "Quick fix for ANY layout: printed '/' types  /");
     RECT br; GetWindowRect(GetDlgItem(g_main, ID_RM_LAYOUT), &br);
-    SetForegroundWindow(g_main);
+    SetForegroundWindow(g_main); sfx(SND_MENU, 0);
     int cmd = (int)TrackPopupMenu(mn, TPM_RETURNCMD | TPM_NONOTIFY, br.left, br.bottom, 0, g_main, NULL);
     DestroyMenu(mn);
     do_key_cmd(cmd, p);
@@ -1679,25 +1860,25 @@ static void on_command(int id, int code) {
     case ID_ACT: case ID_REL: case ID_RTP: case ID_RTR:
         if (code == EN_CHANGE && !g_suppress) g_dirty |= id == ID_ACT ? D_ACT : id == ID_REL ? D_REL : id == ID_RTP ? D_RTP : D_RTR;
         return;
-    case ID_RT: g_rt = !g_rt; g_dirty |= D_RT; break;
-    case ID_SPECTRUM: g_rainbow = !g_rainbow; InvalidateRect(GetDlgItem(g_main, ID_COLOR), NULL, FALSE); break;
-    case ID_DRY: g_dry = !g_dry; append_log(g_dry ? "dry run ON: writes are simulated and printed here." : "dry run OFF: writes go to the keyboard."); break;
-    case ID_RATE: g_ratesel = (g_ratesel + (back ? 6 : 1)) % 7; g_dirty |= D_RATE; break;
-    case ID_LMODE: g_lmodesel = (g_lmodesel + (back ? NLMODES - 1 : 1)) % NLMODES; break;
-    case ID_HELP: show_nfo(); return;
+    case ID_RT: g_rt = !g_rt; g_dirty |= D_RT; sfx(g_rt ? SND_ON : SND_OFF, 0); break;
+    case ID_SPECTRUM: g_rainbow = !g_rainbow; sfx(g_rainbow ? SND_ON : SND_OFF, 3); InvalidateRect(GetDlgItem(g_main, ID_COLOR), NULL, FALSE); break;
+    case ID_DRY: g_dry = !g_dry; sfx(g_dry ? SND_ON : SND_OFF, -3); append_log(g_dry ? "dry run ON: writes are simulated and printed here." : "dry run OFF: writes go to the keyboard."); break;
+    case ID_RATE: g_ratesel = (g_ratesel + (back ? 6 : 1)) % 7; g_dirty |= D_RATE; sfx(SND_STEP, 12 - g_ratesel * 2); break;
+    case ID_LMODE: g_lmodesel = (g_lmodesel + (back ? NLMODES - 1 : 1)) % NLMODES; sfx(SND_STEP, g_lmodesel % 12); break;
+    case ID_HELP: sfx(SND_PAGE, 0); show_nfo(); return;
     case ID_MUSIC: toggle_music(); break;
-    case ID_MIN: ShowWindow(g_main, SW_MINIMIZE); return;
+    case ID_MIN: sfx(SND_WHOOSH, 0); ShowWindow(g_main, SW_MINIMIZE); return;
     case ID_CLOSE: PostMessageA(g_main, WM_CLOSE, 0, 0); return;
-    case ID_KEYTEST:     set_mode(MODE_TEST); return;
-    case ID_MODE_TUNE:   set_mode(MODE_TUNE); return;
-    case ID_MODE_REMAP:  set_mode(MODE_REMAP); return;
-    case ID_RM_TO:       do_key_cmd(KM_REMAP, g_swap_from); return;
-    case ID_RM_DISABLE:  do_key_cmd(KM_DISABLE, g_swap_from); return;
-    case ID_RM_RESET1:   do_key_cmd(KM_RESET1, g_swap_from); return;
-    case ID_RM_RESETALL: do_key_cmd(KM_RESETALL, g_swap_from); return;
-    case ID_RM_UNDO:     if (g_nundo) do_key_cmd(KM_UNDO, g_swap_from); else { snprintf(g_info, sizeof g_info, "UNDO: nothing to undo yet."); PostMessageA(g_main, WM_APP_HOVER, 1, 0); } return;
+    case ID_KEYTEST:     sfx(SND_TAB, 7); set_mode(MODE_TEST); return;
+    case ID_MODE_TUNE:   sfx(SND_TAB, 0); set_mode(MODE_TUNE); return;
+    case ID_MODE_REMAP:  sfx(SND_TAB, 4); set_mode(MODE_REMAP); return;
+    case ID_RM_TO:       sfx(SND_CLICK, 0); do_key_cmd(KM_REMAP, g_swap_from); return;
+    case ID_RM_DISABLE:  sfx(SND_OFF, -5); do_key_cmd(KM_DISABLE, g_swap_from); return;
+    case ID_RM_RESET1:   sfx(SND_RESTORE, 0); do_key_cmd(KM_RESET1, g_swap_from); return;
+    case ID_RM_RESETALL: sfx(SND_RESTORE, -5); do_key_cmd(KM_RESETALL, g_swap_from); return;
+    case ID_RM_UNDO:     sfx(SND_RESTORE, 5); if (g_nundo) do_key_cmd(KM_UNDO, g_swap_from); else { snprintf(g_info, sizeof g_info, "UNDO: nothing to undo yet."); PostMessageA(g_main, WM_APP_HOVER, 1, 0); } return;
     case ID_RM_LAYOUT:   layout_menu(); return;
-    case ID_KT_RESET:    memset(g_kt_seen, 0, sizeof g_kt_seen); memset(g_kt_chat, 0, sizeof g_kt_chat); InvalidateRect(g_map, NULL, FALSE);
+    case ID_KT_RESET:    sfx(SND_WHOOSH, 5); memset(g_kt_seen, 0, sizeof g_kt_seen); memset(g_kt_chat, 0, sizeof g_kt_chat); InvalidateRect(g_map, NULL, FALSE);
                          { RECT row = { 0, S(470), S(WIN_W), S(504) }; InvalidateRect(g_main, &row, FALSE); } SetFocus(g_map); return;
     case ID_SEL_ALL: case ID_SEL_NONE: case ID_SEL_INV: case ID_SEL_WASD:
         for (int k = 0; k < key_count(); k++) {
@@ -1706,19 +1887,21 @@ static void on_command(int id, int code) {
             if (id == ID_SEL_ALL) *s = 1; else if (id == ID_SEL_NONE) *s = 0; else if (id == ID_SEL_INV) *s = !*s;
             else *s = hid == 0x1A || hid == 0x04 || hid == 0x16 || hid == 0x07;
         }
+        sfx(SND_SELECT, id == ID_SEL_ALL ? 7 : id == ID_SEL_WASD ? 4 : id == ID_SEL_NONE ? -5 : 0);
         { char b[64]; snprintf(b, sizeof b, "selection: %d key(s)%s", count_selected(), count_selected() ? "" : " (= all keys)"); append_log(b); }
         if (!g_dirty) apply_state_to_ui();      /* show the selection's current values, unless you typed new ones */
         { RECT sr = R(320, 476, 660, 24); InvalidateRect(g_main, &sr, FALSE); }
         InvalidateRect(g_map, NULL, FALSE); return;
     case ID_COLOR: {
-        CHOOSECOLORA cc; memset(&cc, 0, sizeof cc); cc.lStructSize = sizeof cc; cc.hwndOwner = g_main;
-        cc.rgbResult = g_color; cc.lpCustColors = g_custom; cc.Flags = CC_FULLOPEN | CC_RGBINIT;
-        if (ChooseColorA(&cc)) { g_color = cc.rgbResult; g_rainbow = 0; InvalidateRect(GetDlgItem(g_main, ID_SPECTRUM), NULL, FALSE); }
+        sfx(SND_CLICK, 0);
+        COLORREF c = g_color;
+        if (chum_pick_colour(&c)) { g_color = c; g_rainbow = 0; InvalidateRect(GetDlgItem(g_main, ID_SPECTRUM), NULL, FALSE); }
         break; }
-    case ID_CONNECT: j = (job *)calloc(1, sizeof *j); j->k = g_state.ok ? J_DISCONNECT : J_CONNECT; start_job(j); return;
-    case ID_READ: j = (job *)calloc(1, sizeof *j); j->k = J_READ; start_job(j); return;
+    case ID_CONNECT: sfx(g_state.ok ? SND_CLICK : SND_CONNECT, 0); j = (job *)calloc(1, sizeof *j); j->k = g_state.ok ? J_DISCONNECT : J_CONNECT; start_job(j); return;
+    case ID_READ: sfx(SND_READ, 0); j = (job *)calloc(1, sizeof *j); j->k = J_READ; start_job(j); return;
     case ID_INJECT: {
-        if (!g_dirty) { append_log("nothing changed in the MAGNETIC panel - edit a value first."); return; }
+        if (!g_dirty) { sfx(SND_OFF, -7); append_log("nothing changed in the MAGNETIC panel - edit a value first."); return; }
+        sfx(SND_INJECT, 0);
         j = (job *)calloc(1, sizeof *j); j->k = J_INJECT; j->dirty = g_dirty;
         build_keyspec(j->keys, sizeof j->keys);
         j->act = edit_val(g_edit[0]); j->rel = edit_val(g_edit[1]); j->rtp = edit_val(g_edit[2]); j->rtr = edit_val(g_edit[3]);
@@ -1732,6 +1915,7 @@ static void on_command(int id, int code) {
         if (!confirm(m)) { free(j); return; }
         start_job(j); return; }
     case ID_TRANSMIT: {
+        sfx(SND_TRANSMIT, 0);
         j = (job *)calloc(1, sizeof *j); j->k = J_TRANSMIT;
         j->led = g_state.led;
         j->led.mode = LMODES[g_lmodesel];
@@ -1741,11 +1925,13 @@ static void on_command(int id, int code) {
         j->led.r = GetRValue(g_color); j->led.g = GetGValue(g_color); j->led.b = GetBValue(g_color);
         if (!confirm("Change the lighting.")) { free(j); return; }
         start_job(j); return; }
-    case ID_SNIFF: j = (job *)calloc(1, sizeof *j); j->k = J_SNIFF; snprintf(g_sniff, sizeof g_sniff, "listening - type now"); start_job(j); return;
+    case ID_SNIFF: sfx(SND_SNIFF, 0); j = (job *)calloc(1, sizeof *j); j->k = J_SNIFF; snprintf(g_sniff, sizeof g_sniff, "listening - type now"); start_job(j); return;
     case ID_KILL:
+        sfx(SND_KILL, 0);
         if (!confirm("Turn the analog key-travel stream OFF (command 0x1B 00).")) return;
         j = (job *)calloc(1, sizeof *j); j->k = J_KILL; start_job(j); return;
     case ID_BACKUP: case ID_RESTORE: {
+        sfx(id == ID_BACKUP ? SND_BACKUP : SND_RESTORE, 0);
         char path[MAX_PATH] = "";
         if (id == ID_BACKUP) { time_t t = time(NULL); struct tm *tm = localtime(&t);
             snprintf(path, sizeof path, "chum-backup-%lu-%04d%02d%02d-%02d%02d.txt", (unsigned long)g_state.id, tm->tm_year + 1900, tm->tm_mon + 1, tm->tm_mday, tm->tm_hour, tm->tm_min); }
@@ -1764,25 +1950,31 @@ static void on_command(int id, int code) {
 /* ------------------------------------------------------------------ README.NFO window */
 static LRESULT CALLBACK nfo_proc(HWND h, UINT m, WPARAM w, LPARAM l) {
     switch (m) {
-    case WM_CTLCOLORSTATIC: case WM_CTLCOLOREDIT:
-        SetTextColor((HDC)w, C_TEXT); SetBkColor((HDC)w, C_VOID); return (LRESULT)GetStockObject(BLACK_BRUSH);
-    case WM_SIZE: { HWND e = GetDlgItem(h, 1); MoveWindow(e, S(8), S(8), LOWORD(l) - S(16), HIWORD(l) - S(16), TRUE); return 0; }
+    case WM_PAINT: {
+        PAINTSTRUCT ps; HDC dc = BeginPaint(h, &ps); RECT r; GetClientRect(h, &r);
+        popup_frame(dc, r, "README.NFO  ::  CHUM");
+        EndPaint(h, &ps); return 0; }
+    case WM_ERASEBKGND: return 1;
+    case WM_NCHITTEST: { LRESULT r = DefWindowProcW(h, m, w, l); if (r != HTCLIENT) return r;
+        POINT pt = { GET_X_LPARAM(l), GET_Y_LPARAM(l) }; ScreenToClient(h, &pt); return pt.y < S(26) ? HTCAPTION : HTCLIENT; }
+    case WM_CTLCOLORSTATIC: case WM_CTLCOLOREDIT: {
+        HDC dc = (HDC)w; SetTextColor(dc, C_TEXT); SetBkColor(dc, C_VOID); SetDCBrushColor(dc, C_VOID); return (LRESULT)GetStockObject(DC_BRUSH); }
+    case WM_DRAWITEM: draw_button((DRAWITEMSTRUCT *)l); return TRUE;
+    case WM_COMMAND: if (LOWORD(w) == ID_POP_CLOSE) { sfx(SND_PAGE, -5); DestroyWindow(h); } return 0;
     case WM_CLOSE: DestroyWindow(h); return 0;
     }
     return DefWindowProcW(h, m, w, l);
 }
 static void show_nfo(void) {
-    HWND h = CreateWindowExW(0, L"ChumNfo", L"README.NFO :: CHUM", WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_THICKFRAME,
-                             CW_USEDEFAULT, CW_USEDEFAULT, S(760), S(640), g_main, NULL, g_inst, NULL);
+    RECT mr; GetWindowRect(g_main, &mr);
+    int w = S(760), hh = S(640);
+    HWND h = CreateWindowExW(0, L"ChumNfo", L"README.NFO :: CHUM", WS_POPUP | WS_VISIBLE, mr.left + S(120), mr.top + S(60), w, hh, g_main, NULL, g_inst, NULL);
     HWND e = CreateWindowExW(0, L"EDIT", HELP_NFO, WS_CHILD | WS_VISIBLE | WS_VSCROLL | ES_MULTILINE | ES_READONLY | ES_AUTOVSCROLL,
-                             0, 0, 10, 10, h, (HMENU)1, g_inst, NULL);
+                             S(10), S(32), w - S(20), hh - S(80), h, (HMENU)1, g_inst, NULL);
     SendMessageW(e, WM_SETFONT, (WPARAM)g_font, TRUE);
-    RECT r; GetClientRect(h, &r); SendMessageW(h, WM_SIZE, 0, MAKELPARAM(r.right, r.bottom));
-    HMODULE dwm = LoadLibraryA("dwmapi.dll");
-    if (dwm) { typedef HRESULT (WINAPI *SetAttr)(HWND, DWORD, LPCVOID, DWORD);
-        SetAttr f = (SetAttr)(void *)GetProcAddress(dwm, "DwmSetWindowAttribute");
-        if (f) { BOOL on = TRUE; f(h, 20, &on, sizeof on); COLORREF cap = C_VOID; f(h, 35, &cap, sizeof cap); } }
-    ShowWindow(h, SW_SHOW);
+    HMODULE ux = LoadLibraryA("uxtheme.dll");             /* dark scrollbar where Windows offers one */
+    if (ux) { typedef HRESULT (WINAPI *SWT)(HWND, LPCWSTR, LPCWSTR); SWT f = (SWT)(void *)GetProcAddress(ux, "SetWindowTheme"); if (f) f(e, L"DarkMode_Explorer", NULL); }
+    CreateWindowA("BUTTON", "", WS_CHILD | WS_VISIBLE | BS_OWNERDRAW, w - S(10) - S(100), hh - S(40), S(100), S(26), h, (HMENU)(INT_PTR)ID_POP_CLOSE, g_inst, NULL);
 }
 
 /* ------------------------------------------------------------------ main window */
@@ -1855,6 +2047,7 @@ static LRESULT CALLBACK main_proc(HWND h, UINT m, WPARAM w, LPARAM l) {
         if (r == HTCLIENT) { POINT p = { GET_X_LPARAM(l), GET_Y_LPARAM(l) }; ScreenToClient(h, &p); if (p.y < S(HDR_H)) return HTCAPTION; }
         return r; }
     case WM_TIMER: {
+        if (w == TIMER_QUIT) { KillTimer(h, TIMER_QUIT); DestroyWindow(h); return 0; }
         g_anim++;
         static const float SPD[3] = { 0.4f, 1.0f, 2.2f };
         for (int L_ = 0; L_ < 3; L_++) for (int i = 0; i < 60; i++) { g_star[L_][i][0] -= SPD[L_]; if (g_star[L_][i][0] < 0) { g_star[L_][i][0] += WIN_W; g_star[L_][i][1] = (float)(rand() % (HDR_H - 4)); } }
@@ -1868,6 +2061,7 @@ static LRESULT CALLBACK main_proc(HWND h, UINT m, WPARAM w, LPARAM l) {
         fx_step(); glitch_tick();
         chum_music_state(g_feed ? MS_FEEDING : g_mode == MODE_TEST ? MS_TEST : g_mode == MODE_REMAP ? MS_SNEAK : g_state.ok ? MS_LINKED : MS_OFFLINE);
         chum_music_muffle(GetForegroundWindow() != h || IsIconic(h));
+        chum_music_water(g_tw); chum_music_blood(g_tb);
         if (g_kt) { int any = 0; for (int p = 0; p < RY_POS; p++) if (g_kt_flash[p] > 0) { g_kt_flash[p]--; any = 1; } if (any) InvalidateRect(g_map, NULL, FALSE); }
         int themed = g_tw > 0 || g_tb > 0 || g_fx_alive;
         if (themed) { InvalidateRect(h, NULL, FALSE); InvalidateRect(g_map, NULL, FALSE); }
@@ -1892,7 +2086,10 @@ static LRESULT CALLBACK main_proc(HWND h, UINT m, WPARAM w, LPARAM l) {
         HDC dc = (HDC)w; HWND c = (HWND)l;
         if (c == g_log) { SetTextColor(dc, C_TEXT); SetBkColor(dc, C_PANEL); SetDCBrushColor(dc, C_PANEL); return (LRESULT)GetStockObject(DC_BRUSH); }
         SetTextColor(dc, IsWindowEnabled(c) ? C_CYAN : C_DIM); SetBkColor(dc, C_DEEP); SetDCBrushColor(dc, C_DEEP); return (LRESULT)GetStockObject(DC_BRUSH); }
-    case WM_DRAWITEM: draw_button((DRAWITEMSTRUCT *)l); return TRUE;
+    case WM_MEASUREITEM: if (((MEASUREITEMSTRUCT *)l)->CtlType == ODT_MENU) { menu_measure((MEASUREITEMSTRUCT *)l); return TRUE; } break;
+    case WM_DRAWITEM:
+        if (((DRAWITEMSTRUCT *)l)->CtlType == ODT_MENU) { menu_draw((DRAWITEMSTRUCT *)l); return TRUE; }
+        draw_button((DRAWITEMSTRUCT *)l); return TRUE;
     case WM_COMMAND:
         on_command(LOWORD(w), HIWORD(w));
         return 0;
@@ -1924,8 +2121,10 @@ static LRESULT CALLBACK main_proc(HWND h, UINT m, WPARAM w, LPARAM l) {
         for (size_t i = 0; i < sizeof ALL_IDS / sizeof ALL_IDS[0]; i++) InvalidateRect(GetDlgItem(h, ALL_IDS[i]), NULL, FALSE);
         return 0;
     case WM_CLOSE:
-        if (g_busy && MessageBoxA(h, "An operation is still running. Quit anyway?", "CHUM", MB_YESNO | MB_ICONQUESTION) != IDYES) return 0;
-        DestroyWindow(h); return 0;
+        if (g_busy && !chum_msgbox("STILL WORKING", "An operation is still running on the keyboard.\nQuitting now may leave it half-written.", "QUIT ANYWAY", "WAIT")) return 0;
+        { static int closing = 0; if (closing) return 0; closing = 1; }
+        sfx(SND_CUT, 0); ShowWindow(h, SW_HIDE); SetTimer(h, TIMER_QUIT, 650, NULL);   /* let the power-down play */
+        return 0;
     case WM_DESTROY: KillTimer(h, TIMER_ANIM); chum_music_stop(); PostQuitMessage(0); return 0;
     }
     return DefWindowProcA(h, m, w, l);
@@ -1980,6 +2179,8 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE prev, LPSTR cmd, int show) {
       snprintf(A.backup_dir, sizeof A.backup_dir, "%s\\backups", exe); CreateDirectoryA(A.backup_dir, NULL); }
 
     WNDCLASSA c1; memset(&c1, 0, sizeof c1); c1.lpfnWndProc = seg_proc; c1.hInstance = inst; c1.lpszClassName = "ChumSeg"; c1.hCursor = LoadCursor(NULL, IDC_HAND); RegisterClassA(&c1);
+    WNDCLASSA c5; memset(&c5, 0, sizeof c5); c5.lpfnWndProc = msg_proc; c5.hInstance = inst; c5.lpszClassName = "ChumMsg"; c5.hCursor = LoadCursor(NULL, IDC_ARROW); RegisterClassA(&c5);
+    WNDCLASSA c6; memset(&c6, 0, sizeof c6); c6.lpfnWndProc = pick_proc; c6.hInstance = inst; c6.lpszClassName = "ChumPick"; c6.hCursor = LoadCursor(NULL, IDC_ARROW); RegisterClassA(&c6);
     WNDCLASSA c4; memset(&c4, 0, sizeof c4); c4.lpfnWndProc = ask_proc; c4.hInstance = inst; c4.lpszClassName = "ChumAsk"; c4.hCursor = LoadCursor(NULL, IDC_ARROW); RegisterClassA(&c4);
     WNDCLASSA c2; memset(&c2, 0, sizeof c2); c2.lpfnWndProc = map_proc; c2.hInstance = inst; c2.lpszClassName = "ChumMap"; c2.hCursor = LoadCursor(NULL, IDC_HAND); RegisterClassA(&c2);
     WNDCLASSW c3; memset(&c3, 0, sizeof c3); c3.lpfnWndProc = nfo_proc; c3.hInstance = inst; c3.lpszClassName = L"ChumNfo"; c3.hCursor = LoadCursor(NULL, IDC_ARROW);

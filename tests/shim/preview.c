@@ -195,9 +195,21 @@ int main(int argc, char **argv) {
     g_gl_left = 0; g_gl_next = 999;
 
     /* 3: writing - the shark is feeding */
-    g_busy = 1; g_feed = 2; tick(40); g_gl_left = 0; g_gl_next = 999;
+    g_busy = 1; g_feed = 2; srand(11); tick(8); g_gl_left = 0; g_gl_next = 999;
+    g_sh.st = SH_THRASH; g_sh.t = 0; g_finx = 420; tick(6); g_gl_left = 0; g_gl_next = 999;
+    snprintf(p, sizeof p, "%s_03a_thrash.ppm", out); frame_out(p);
+    g_sh.st = SH_HUNT; g_sh.t = 0; g_sh.x = 520; g_sh.y = 300; g_sh.vx = -7; g_sh.vy = 1.5f; g_sh.tgt = -1; g_sh.bites = 0;
+    for (int i = 0; i < 26; i++) { tick(1); if (g_sh.st != SH_HUNT) { g_sh.st = SH_HUNT; g_sh.t = 0; } } g_gl_left = 0; g_gl_next = 999;
+    fprintf(stderr, "shark st=%d x=%.0f y=%.0f vx=%.1f tw=%.2f\n", g_sh.st, g_sh.x, g_sh.y, g_sh.vx, g_tw);
     snprintf(p, sizeof p, "%s_03_blood.ppm", out); frame_out(p);
-    main_proc(g_mainw, WM_APP_DONE, 0, 0); tick(120);
+    for (int i = 0; i < NOV; i++) g_ov[i].kind = 0;
+    g_sh.st = SH_HUNT; g_sh.x = 470; g_sh.y = 330; g_sh.vx = -6; g_sh.vy = 1.0f; g_sh.jaw = 0.8f;
+    snprintf(p, sizeof p, "%s_03e_maphunt.ppm", out); frame_out(p);
+    g_sh.st = SH_HUNT; g_sh.x = 300; g_sh.y = 90; g_sh.vx = 6; g_sh.vy = -0.5f; g_sh.jaw = 1; tick(1); g_gl_left = 0;
+    snprintf(p, sizeof p, "%s_03c_header_hunt.ppm", out); frame_out(p);
+    main_proc(g_mainw, WM_APP_DONE, 0, 0); g_feed = 0; tick(110);
+    snprintf(p, sizeof p, "%s_03d_after.ppm", out); frame_out(p);
+    tick(30);
 
     /* 3b: remaps on the X98HE: O<->P swapped, ABNT2 '/' fix, Caps as LCtrl; swap mode armed on Q */
     { uint8_t m[512]; memcpy(m, X98HE_MATRIX, 512);
@@ -206,6 +218,9 @@ int main(int argc, char **argv) {
           if (u == 0x12) po = i; if (u == 0x13) pp = i; if (u == 0x38) ps = i; if (u == 0x39) pc = i; if (u == 0x14) pq = i; }
       m[po * 4 + 2] = 0x13; m[pp * 4 + 2] = 0x12; m[ps * 4 + 2] = 0x87; m[pc * 4 + 2] = 0xE0;
       push_state(1, 2964, "Attack Shark X98HE", m);
+      g_state.prof_ok = 1; g_state.prof = 0; g_follow = 1;
+      g_state.profs[0] = (app_prof){ 1, 4, 1, 0 }; g_state.profs[1] = (app_prof){ 1, 0, 0, 0 };
+      g_state.profs[2] = (app_prof){ 1, 2, 0, 0 }; g_state.profs[3] = (app_prof){ 1, 0, 0, 0 };
       set_mode(MODE_REMAP); g_swap_from = pq; g_anim = 1;
       for (int i = 0; i < key_count(); i++) *key_sel(i) = 0;
       tick(30); g_gl_left = 0; g_gl_next = 999;
@@ -267,6 +282,26 @@ int main(int argc, char **argv) {
         HWND bs[2] = { by, bn };
         for (int i = 0; i < 2; i++) { HDC dc = BeginPaint(bs[i], &ps_); DRAWITEMSTRUCT di; memset(&di, 0, sizeof di); di.CtlID = (UINT)bs[i]->id; di.hwndItem = bs[i]; di.hDC = dc; di.rcItem.right = bs[i]->w; di.rcItem.bottom = bs[i]->h; draw_button(&di); EndPaint(bs[i], &ps_); }
         snprintf(p, sizeof p, "%s_07a_msgbox.ppm", out); shim_save_ppm(g_screen, p);
+        /* the blank-key heads-up: three buttons */
+        {
+            static char txt[900];
+            snprintf(txt, sizeof txt, "Slash will send Intl1. Only the Portuguese (Brazil ABNT2) layout gives that a character.\n\n"
+                 "With Windows on US / English (ANSI), this key types NOTHING - it goes blank (the map shows its tag red and struck out). "
+                 "ABNT2 also moves ';' ':' onto the key that ANSI uses for '/'.\n\n"
+                 "To keep both layouts working, put this on its own profile: OWN PROFILE copies profile 1 to profile 2 (stock now) "
+                 "with the fix, and profile 1 stays ANSI. Switch with P1-P4, or let CHUM follow the Windows layout.\n\n"
+                 "Or use the any-layout '/' (numpad slash): '/' in every layout, no '?'.");
+            snprintf(g_msg_title, sizeof g_msg_title, "HEADS-UP: BLANK IN US / ANSI LAYOUTS"); snprintf(g_msg_text, sizeof g_msg_text, "%s", txt);
+            snprintf(g_msg_yes, sizeof g_msg_yes, "APPLY HERE"); snprintf(g_msg_alt, sizeof g_msg_alt, "OWN PROFILE"); snprintf(g_msg_no, sizeof g_msg_no, "CANCEL");
+            RECT tr = { 0, 0, 524, 0 }; HDC sdc = CreateCompatibleDC(NULL); SelectObject(sdc, g_font); DrawTextA(sdc, txt, -1, &tr, DT_CALCRECT | DT_WORDBREAK);
+            int hh = tr.bottom + 102;
+            HWND d3 = mkw("ChumMsg", 0, 0, 560, hh, NULL, 0);
+            HWND b3[3] = { mkw("BUTTON", 160, hh - 40, 124, 26, d3, ID_MSG_YES), mkw("BUTTON", 292, hh - 40, 124, 26, d3, ID_MSG_ALT), mkw("BUTTON", 418, hh - 40, 124, 26, d3, ID_MSG_NO) };
+            g_screen = CreateCompatibleDC(NULL); SelectObject(g_screen, CreateCompatibleBitmap(NULL, 560, hh)); g_mainw = d3;
+            msg_proc(d3, WM_PAINT, 0, 0);
+            for (int i = 0; i < 3; i++) { HDC dc = BeginPaint(b3[i], &ps_); DRAWITEMSTRUCT di; memset(&di, 0, sizeof di); di.CtlID = (UINT)b3[i]->id; di.hwndItem = b3[i]; di.hDC = dc; di.rcItem.right = b3[i]->w; di.rcItem.bottom = b3[i]->h; draw_button(&di); EndPaint(b3[i], &ps_); }
+            snprintf(p, sizeof p, "%s_07d_blank_warning.ppm", out); shim_save_ppm(g_screen, p);
+        }
         /* colour picker */
         g_pick = RGB(46, 155, 255); g_pick_open = 1;
         HWND pk = mkw("ChumPick", 0, 0, 388, 256, NULL, 0);

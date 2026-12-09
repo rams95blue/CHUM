@@ -1,10 +1,33 @@
 # CHUM release notes
 
-Changes since the last published release, **v1.2.0**. Versions 1.3 to 1.7 were never published on their own, so **v1.8.0** includes all of them.
+Changes since the last published release, **v1.2.0**. Versions 1.3 to 1.8 were never published on their own, so **v1.9.0** includes all of them.
 
 ---
 
-## v1.8.0
+## v1.9.0
+
+### Profiles: one per Windows layout
+- New **P1-P4 buttons** in the header for the keyboard's four onboard profiles. The lit one is active; an amber dot marks a profile with ABNT2 keys and a cyan dot a remapped one; hovering says what each one holds. Click to switch.
+- **REMAP › LAYOUT › PROFILES:**
+  - **ABNT2 on its own profile:** copies the active profile onto another one and adds the ABNT2 '/' fix there. The active profile stays ANSI.
+  - **Copy this profile:** copies the key map onto another profile.
+  - **Follow the Windows layout:** while CHUM is open, a Portuguese (Brazil) layout switches the keyboard to the ABNT2 profile and any other layout switches it back. Picking a profile by hand turns it off. Nothing is installed and nothing keeps running after you quit.
+- **Blank-key heads-up:** putting Intl1 or AltGr+Q on a key of a profile with no ABNT2 keys now warns that the key types nothing under US / ANSI. It offers APPLY HERE, OWN PROFILE (a stock profile gets a copy plus the fix) or CANCEL.
+- The key map marks a key that types nothing in the current Windows layout with a **red, struck-out tag**, and its hover text explains why.
+- New command line options: `profiles`, `copy-profile FROM TO`, `abnt2-profile TO [--from N]`. `profile N` now takes the automatic backup first, like every other write.
+
+### Feeding is heavier
+- While a write feeds the shark, the chip band drops out for a **djent / math-rock riff**: drop-D palm-muted chugs grouped in 7s against a half-time 4/4 snare, the kick locked to every chug, a china cymbal, a tapped arpeggio in groups of 5, and a stop-start break every 4 bars. The guitar, bass and drums are all synthesised (Karplus-Strong strings through a high-gain amp model).
+- The riff now lasts about 2.5 s after a write, so short writes are heard too. The bit-crush on the blood state is lighter, since the riff is already distorted.
+
+### The shark
+- **Feeding:** the fin thrashes along the surface throwing spray and white water, then the shark dives. Its silhouette (rim-lit from the surface) hunts the chum under the water and across the key map, biting chunks, then comes up and goes again.
+- **After feeding:** it swims back up and becomes the fin. Most of the chum has been eaten, a few bits remain, and the blood stays as before.
+- **Other reactions:** the fin drifts toward your cursor when you hover the water in the header, bolts when a write fails, and swims off when the line is cut.
+
+---
+
+## v1.8.0 (unpublished, included)
 
 ### Header
 - The CHUM wordmark moved to the **right** side of the header, under the window buttons. The blue accent bar under it is gone.

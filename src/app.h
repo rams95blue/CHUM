@@ -47,6 +47,16 @@ int  app_remap(app_t *a, int pos, const uint8_t cfg[4], int force);
 int  app_swap(app_t *a, int p1, int p2);
 int  app_reset_keys(app_t *a, const int sel[RY_POS]);              /* back to the default layout (needs a known one) */
 int  app_list_remaps(app_t *a);                                    /* prints keys that differ from the default */
+int  app_remap_layer(app_t *a, int layer, int pos, const uint8_t cfg[4], int force);   /* app_remap on any profile */
+
+/* profiles: the keyboard keeps 4 independent key maps. One profile per Windows layout avoids keys that type
+ * nothing (Intl1 is '/ ?' in Portuguese-Brazil ABNT2 and blank in US/ANSI). */
+typedef struct { int ok, remaps, abnt2, anyslash; } app_prof;
+void app_layer_info(app_t *a, const uint8_t km[RY_POS * 4], app_prof *out);   /* classify one key map */
+int  app_profiles(app_t *a, app_prof out[RY_LAYERS], int print);  /* reads all 4 (read-only); returns the active one */
+int  app_set_profile(app_t *a, int p);
+int  app_copy_profile(app_t *a, int from, int to);
+int  app_abnt2_profile(app_t *a, int from, int to);               /* copy + printed '/' sends Intl1 on the copy */
 
 /* privacy */
 int  app_privacy_listen(app_t *a, int seconds, int show);

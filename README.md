@@ -1,4 +1,4 @@
-# CHUM v1.8
+# CHUM v1.9
 <p align="center">
   <img src="docs/1.png">
   <img src="docs/2.png">
@@ -23,7 +23,8 @@ There's no installer, internet access, updater, autostart, background process or
 ## The window, piece by piece
 
 ### Header
-- **Layout:** link status and target on the left, the **live music meter** in the middle, the CHUM wordmark on the right under the window buttons.
+- **Layout:** link status, target and the **P1-P4 profile buttons** on the left, the **live music meter** in the middle, the CHUM wordmark on the right under the window buttons.
+- **P1 P2 P3 P4:** the keyboard's four onboard profiles, each with its own key map. The lit one is active, and remaps go to it. An amber dot marks a profile with ABNT2 keys and a cyan dot a remapped one. Click one to switch the keyboard to it. `PROFILES :: AUTO` means CHUM is following the Windows layout (see the REMAP section).
 - **CHUM wordmark:** flat, bold, with a faint film grain. Now and then it hits analog trouble: heavier grain, a few pixels of tracking jitter, brightness flicker and a rolling dark band. Bursts come faster while the shark is feeding.
 - **Music meter:** eight segmented columns, one per layer of the score (BASS, HATS, DRUM, CHRD, PAD, LEAD, FEED, SONR), plus a beat lamp. You can watch the arrangement change as you link, write, switch tabs or test keys.
 - **The tank (the background tells you the link state):**
@@ -31,8 +32,8 @@ There's no installer, internet access, updater, autostart, background process or
   | Colour | Status line | Meaning |
   |---|---|---|
   | Blue: starfield and copper bars | `OFFLINE` | No keyboard linked. |
-  | Teal and underwater: light shafts, bubbles, a fin on the surface | `CHUM IN THE WATER` | Link is up. The bait drops in when the link starts. So far, everything has only been read. |
-  | Red: blood clouds | `SHARK FEEDING` | A write is going to the keyboard right now (inject, transmit, kill stream or restore). |
+  | Teal and underwater: light shafts, bubbles, a fin on the surface | `CHUM IN THE WATER` | Link is up. The bait drops in when the link starts. So far, everything has only been read. The fin is curious: hover the water in the header and it drifts toward your cursor. |
+  | Red: blood clouds | `SHARK FEEDING` | A write is going to the keyboard right now (inject, transmit, kill stream, restore, a remap or a profile change). The shark thrashes at the surface throwing spray, then dives: its silhouette darts under the water and across the key map, biting chunks of chum. When the write is done it swims back up and becomes the fin again; it has eaten most of the chum, but the blood stays. A failed write spooks it and it bolts. |
   | Pale red | `PHANTOM FEED (DRY)` | The same write, but simulated in dry-run mode. |
 
 - **[ ESTABLISH LINK ] / [ CUT THE LINE ]:**
@@ -52,7 +53,7 @@ There's no installer, internet access, updater, autostart, background process or
   | Offline: blue, starfield | Dry, bright cracktro intro. |
   | Link up: the bait hits the water | A splash, a burst of bubbles, the upward "cracked!" arp, then the full band. |
   | Linked: teal, underwater | The whole mix goes **underwater**: a slowly sweeping low-pass, a wobbling chorus, and bubbles blooping up through it. |
-  | Writing: red, the shark feeds | A bite (snap, thud, crunch), then four-on-the-floor and a riser. The mix saturates, bit-crushes and **throbs at the same rate as the red pulse**. |
+  | Writing: red, the shark feeds | A bite (snap, thud, crunch), then the chip band drops out for a **djent / math-rock riff**: drop-D palm-muted chugs grouped in 7s against the 4/4 snare, the kick locked to every chug, a china cymbal, a tapped arpeggio in groups of 5 on top, and a stop-start break every 4 bars. It stays for about 2.5 s after the write so you hear it. The mix saturates and **throbs with the red pulse**. |
   | A big logo glitch (rare, at most once a minute) | A short stutter. |
   | The score's sonar ping | A sonar ring rolls out from the fin in the background. |
   | Drums on the beat | The copper bars and light shafts pulse with them. |
@@ -167,8 +168,18 @@ What you can do:
 | Option | Result | Trade-off |
 |---|---|---|
 | **LAYOUT > "types / in ANY layout"** (sends the **numpad slash**, `KP/`) | `/` under ABNT2, US, US-Intl and every other layout. | Shift+key won't give `?`. |
-| **Keep two profiles** | Remaps are stored per profile. Keep one profile stock for ANSI and one with the ABNT2 fixes, then switch with the keyboard's profile shortcut. | One shortcut press when you change layout. |
+| **ABNT2 on its own profile** (LAYOUT > PROFILES) | One profile stays ANSI, a copy gets the ABNT2 fixes. Switch with **P1-P4**, or turn on **Follow the Windows layout** and CHUM switches for you. | Auto-switching works only while CHUM is open. |
 | **Stay on ABNT2 in Windows** | Use the Intl1 fix plus a spare key for `; :`. | Needs Windows on ABNT2. |
+
+**Profiles: one per Windows layout.** The keyboard stores four key maps (P1-P4). In **REMAP › LAYOUT >**, under **PROFILES**:
+
+| Item | What it does |
+|---|---|
+| **ABNT2 on its own profile ›** | Pick a target profile. It gets a copy of the active profile plus the ABNT2 fix (the printed `/` sends Intl1). The active profile stays as it is, for US / ANSI. |
+| **Copy this profile ›** | Copies the active key map onto another profile. |
+| **Follow the Windows layout** | While CHUM is open, it watches the layout of the window you're typing in. A layout with the ABNT2 key (Portuguese - Brazil) switches the keyboard to the ABNT2 profile; any other layout switches it back. Picking a profile by hand turns this off. Nothing is installed and nothing runs after you quit. |
+
+**The heads-up.** When you put Intl1 or AltGr+Q on a key of a profile that has no ABNT2 keys yet, CHUM warns you first: under US / ANSI that key will type **nothing**. You can **APPLY HERE**, send it to **OWN PROFILE** (a stock profile gets a copy plus the fix, and this one stays ANSI), or cancel. On the map, a key that types nothing in your current Windows layout gets a **red, struck-out tag**, and hovering it says why.
 
 ### ▓▒░ TEST: check what every key really types
 Open the **TEST** tab under the map, then type. For every key press, the INFO line shows the whole chain:
@@ -257,6 +268,10 @@ chum-cli rt on --press 0.15 --release 0.20 --keys WASD --apply
 chum-cli rate 1000 --apply
 chum-cli light Wave --bright 3 --speed 2 --color 2E9BFF --apply
 chum-cli restore FILE --apply
+chum-cli profiles                       # what each of the 4 onboard profiles holds
+chum-cli abnt2-profile 2 --apply        # copy the active profile to P2 + ABNT2 '/' fix; the active one stays ANSI
+chum-cli profile 2 --apply              # switch the keyboard to P2
+chum-cli copy-profile 1 3 --apply
 ```
 Without `--apply`, every change is a dry run that prints the packets.
 

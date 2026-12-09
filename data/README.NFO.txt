@@ -5,7 +5,7 @@
   ╚██████╗██║  ██║╚██████╔╝██║ ╚═╝ ██║
    ╚═════╝╚═╝  ╚═╝ ╚═════╝ ╚═╝     ╚═╝
 
-        C H U M   v1.8   ::   magnetic switch trainer for RY5088 keyboards
+        C H U M   v1.9   ::   magnetic switch trainer for RY5088 keyboards
         ─────────────────────────────────────────────────────────────────
         chum (n.): the bloody bait thrown in the water to pull sharks in.
         this one is for the Attack Shark crowd... and 500+ other boards.
@@ -35,17 +35,25 @@
  BLUE .......... OFFLINE. no keyboard linked. starfield + copper bars.
  TEAL .......... CHUM IN THE WATER. link is up: the bait is thrown in, the
                  screen goes underwater (light shafts, bubbles, a fin on
-                 the surface). everything so far was read-only.
+                 the surface - it drifts toward your cursor). everything
+                 so far was read-only.
  RED ........... SHARK FEEDING. a write is going to the keyboard right now
                  (inject, transmit, kill stream, restore). a paler red,
                  PHANTOM FEED, means the write is a DRY RUN simulation.
+                 the shark thrashes at the surface, then dives: its
+                 silhouette hunts the chum under the water and across the
+                 map. when the write is done it rises back to the fin; most
+                 of the chum is eaten, the blood stays. a failed write
+                 spooks it.
  [ CUT THE LINE ] closes the USB channel; the water clears back to blue.
  SOUND [♫] ..... music + sounds (default, 25%) -> sounds only -> silent.
                  the tune, "Depth Charge", plays what the screen shows:
                  dry cracktro while offline, UNDERWATER (filtered,
-                 wobbling, bubbles) once linked, crushed and throbbing
-                 while a write feeds the shark. the meter in the middle
-                 of the header shows each layer of the score, live.
+                 wobbling, bubbles) once linked, and a djent / math-rock
+                 riff while a write feeds the shark: drop-D chugs in 7s
+                 over 4/4, tapping in 5s, a stop-start break every 4 bars.
+                 the meter in the middle of the header shows each layer
+                 of the score, live.
                  every button has a sound AND an animation: SNIFF puts a
                  sonar scope on the map, READ BACK scans it, a swap
                  draws an arc, a failed write shakes it. TEST keys play
@@ -103,7 +111,15 @@
        types / in ANY layout   sends the NUMPAD slash: '/' in every layout
  Why not one key per layout? the keyboard sends key CODES; Windows picks the
  character from YOUR layout. Intl1 is '/?' in ABNT2 and blank in US.
- Use the any-layout '/', or keep ABNT2 fixes on a 2nd profile.
+ Use the any-layout '/', or keep ABNT2 on its own PROFILE (below).
+   LAYOUT > PROFILES: the keyboard stores 4 key maps (P1-P4 in the header,
+     amber dot = has ABNT2 keys, cyan dot = remapped, click = switch)
+     ABNT2 on its own profile .. copies this one + the '/' fix onto another
+     Copy this profile ......... key map onto another profile
+     Follow the Windows layout . while CHUM is open: Portuguese (Brazil)
+                                 -> the ABNT2 profile, other -> back
+   Putting Intl1 / AltGr+Q on a key warns first: in US/ANSI that key types
+   NOTHING. A red struck-out tag on the map = blank in your layout now.
    Reset key / Reset ALL ... back to the factory layout (X98HE)
    List remaps ... prints every remapped key in the terminal
    Undo .......... puts back the keys the last remap/swap/reset changed
@@ -190,6 +206,7 @@
  chum-cli info | keys | mag | backup FILE | privacy
  chum-cli actuation 1.2 --keys all --apply
  chum-cli rt on --press 0.15 --release 0.2 --keys WASD --apply
+ chum-cli profiles | profile 2 | abnt2-profile 2 | copy-profile 1 3
  Without --apply every change is a dry run.
 
  greetz: every tracker musician who ever maxed out a sound card, every

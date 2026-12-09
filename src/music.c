@@ -8,8 +8,10 @@
  *   OFFLINE (blue, starfield)    dry intro: bass, chords, hats, lead
  *   LINKED  (teal, underwater)   full band + strings + sonar; the whole mix goes underwater
  *                                (sweeping low-pass, chorus wobble, bubbles)
- *   FEEDING (red, blood)         acid bass, four-on-the-floor, snare rolls; saturation + crush + a throb
- *                                locked to the red pulse
+ *   FEEDING (red, blood)         the chip band drops out for a djent / math-rock riff: drop-D palm-muted
+ *                                chugs grouped in 7s against 4/4 with the kick locked to every chug, half-time
+ *                                snare, china, a tapped arpeggio in 5s on top, and a stop-start break every
+ *                                4 bars; saturation + a throb locked to the red pulse
  *   SNEAK   (REMAP tab)          bass, bells and sonar only - tiptoe
  *   TEST    (TEST tab)           a quiet bed; key presses play notes
  *   muffle                       window inactive or a prompt open
@@ -31,7 +33,8 @@
 #define TICK   (SR / 50)                    /* 50 Hz tracker tick */
 #define PI2    6.283185307179586
 #define MUSIC_VOLUME 0.25f
-#define LATENCY 2048                        /* frames queued in waveOut: meters/beat are reported this far back */
+#define LATENCY 2048
+#define FEED_PEAK 0.80f                     /* the djent layer's own peak, tuned against the rest of the score */                        /* frames queued in waveOut: meters/beat are reported this far back */
 
 enum { L_BASS, L_HATS, L_DRUMS, L_CHORDS, L_PAD, L_LEAD, L_FEED, L_SONAR, NL };
 static const float PAN[NL] = { 0.0f, 0.25f, 0.0f, -0.28f, 0.18f, -0.08f, 0.0f, 0.38f };
@@ -39,7 +42,7 @@ static const float MIXTAB[MS_COUNT][NL] = {
     /*            bass   hats   drums  chords pad    lead   feed   sonar */
     /* OFFLINE */ { 1.00f, 0.75f, 0.45f, 0.80f, 0.00f, 0.80f, 0.00f, 0.00f },
     /* LINKED  */ { 1.00f, 0.45f, 1.00f, 0.60f, 0.65f, 1.00f, 0.00f, 0.55f },
-    /* FEEDING */ { 0.70f, 0.35f, 1.00f, 0.45f, 0.35f, 0.50f, 1.00f, 0.00f },
+    /* FEEDING */ { 0.00f, 0.00f, 0.00f, 0.00f, 0.30f, 0.35f, 1.00f, 0.00f },
     /* SNEAK   */ { 0.65f, 0.40f, 0.00f, 0.00f, 0.40f, 0.00f, 0.00f, 1.00f },
     /* TEST    */ { 0.50f, 0.35f, 0.00f, 0.25f, 0.40f, 0.00f, 0.00f, 0.35f },
 };
@@ -128,11 +131,6 @@ static void hat(float *b, long t0, float g, int open) {          /* metallic: si
         addw(b, t0 + i, (float)(hp * 0.08 * exp(-tt * (open ? 9 : 75)) * g));
     }
 }
-static void riser(float *b, long t0, int len, float g) {
-    float lp = 0;
-    for (int i = 0; i < len; i++) { double x = (double)i / len; float w = nz(); lp += (w - lp) * (float)(0.04 + 0.9 * x);
-        addw(b, t0 + i, (float)((w - lp) * x * x * g)); }
-}
 
 /* ------------------------------------------------------------------ "Depth Charge" (original) */
 typedef struct { int root; int t[3]; } chord;
@@ -158,12 +156,110 @@ static const note MEL[] = {
     {15,0,8,90},{15,8,4,88},{15,12,4,85},
 };
 
+/* ------------------------------------------------------------------ feeding: djent / math rock */
+/* Karplus-Strong string: a noise burst in a delay line that averages itself; damp < 1 = palm mute */
+static void ks_note(float *b, long t0, int len, double m, float g, double damp, float bright) {
+    double f = hz(m); int N = (int)(SR / f + 0.5); if (N < 2) N = 2;
+    float *d = (float *)calloc((size_t)N, sizeof(float)); if (!d) return;
+    float lp = 0; for (int i = 0; i < N; i++) { lp += (nz() - lp) * bright; d[i] = lp; }
+    int idx = 0, n = len + SR / 60;
+    for (int i = 0; i < n; i++) {
+        int nx = idx + 1 == N ? 0 : idx + 1;
+        float y = d[idx];
+        d[idx] = (float)(0.5 * (d[idx] + d[nx]) * damp);
+        double env = i < len ? 1.0 : exp(-(i - len) / (SR * 0.004));     /* tight gate: djent stops dead */
+        addw(b, t0 + i, (float)(y * env * g));
+        idx = nx;
+    }
+    free(d);
+}
+static void power_chord(float *b, long t0, int len, double root, float g, int mute) {
+    double damp = mute ? 0.955 : 0.9965;
+    float br = mute ? 0.45f : 0.8f;
+    ks_note(b, t0, len, root, g, damp, br);
+    ks_note(b, t0 + SR / 400, len, root + 7, g * 0.8f, damp, br);
+    if (!mute) ks_note(b, t0 + SR / 200, len, root + 12, g * 0.6f, damp, br);
+}
+static void kick_djent(float *b, long t0, float g) {        /* tight, clicky: the beater is the point */
+    int n = SR / 7; double ph = 0;
+    for (int i = 0; i < n; i++) { double tt = (double)i / SR; ph += (52 + 140 * exp(-tt * 45)) / SR;
+        double click = i < SR / 600 ? nz() * 0.9 + sin(PI2 * 3200 * tt) * 0.6 : 0;
+        addw(b, t0 + i, (float)((sin(PI2 * ph) * exp(-tt * 16) + click) * g)); }
+}
+static void china(float *b, long t0, float g) {
+    int n = SR / 2; double prev = 0;
+    for (int i = 0; i < n; i++) { double tt = (double)i / SR, v = nz() * (1.0 + 0.6 * pulse(tt * 437.0, 0.5) * pulse(tt * 1210.0, 0.5));
+        double hp = v - prev; prev = v;
+        addw(b, t0 + i, (float)(hp * exp(-tt * 7.5) * g)); }
+}
+static void tap(float *b, long t0, int len, double m, float g) {   /* tapped note: bright pluck, a touch of chorus */
+    ks_note(b, t0, len, m, g, 0.9985, 0.95f);
+    ks_note(b, t0 + 37, len, m + 0.08, g * 0.5f, 0.9985, 0.95f);
+}
+/* the riff. A 4-bar phrase is 64 sixteenths: eight groups of 7 (chord - . chug chug . chug .) against the 4/4
+ * snare, then an 8-step stop-start break where only the tapping, kick and snare hit together. */
+static void render_feed(float *out) {
+    float *gtr = (float *)calloc((size_t)NS, sizeof(float)), *dr = (float *)calloc((size_t)NS, sizeof(float)), *tp = (float *)calloc((size_t)NS, sizeof(float));
+    if (!gtr || !dr || !tp) { free(gtr); free(dr); free(tp); return; }
+    static const int GRP[7] = { 2, 0, 1, 1, 0, 1, 0 };        /* 2 = open power chord, 1 = palm-muted chug */
+    for (int step = 0; step < BARS * 16; step++) {
+        int bar = step / 16, ph = step % 64, s = step % 16;
+        long t = (long)step * STEP;
+        const chord *c = PROG[bar];
+        int root = c->root; while (root < 38) root += 12; while (root > 49) root -= 12;   /* drop-D guitar range */
+        if (ph < 56) {
+            int g7 = ph % 7, kind = GRP[g7];
+            if (kind) {
+                int len = kind == 2 ? STEP * 2 - 120 : STEP * 7 / 10;
+                double note = kind == 2 ? root : 38;               /* chords on the progression, chugs on open low D */
+                if (kind == 1 && (ph / 7) % 4 == 3 && g7 == 5) note = 39;  /* a chromatic grind every 4th group */
+                power_chord(gtr, t, len, note, kind == 2 ? 0.26f : 0.34f, kind == 1);
+                kick_djent(dr, t, kind == 2 ? 0.9f : 0.7f);
+            }
+            if (s == 8) snare(dr, t, 0.75f);                       /* half-time backbeat */
+            if (s % 8 == 0) china(dr, t, s == 0 ? 0.16f : 0.1f);
+            else if (s % 4 == 0) hat(dr, t, 0.9f, 0);
+        } else {
+            int k = ph - 56;                                       /* the break: 8 sixteenths */
+            if (k == 0 || k == 3 || k == 6) { kick_djent(dr, t, 1.0f); snare(dr, t, 0.6f); china(dr, t, 0.12f); power_chord(gtr, t, STEP - 200, root, 0.3f, 0); }
+        }
+        /* tapping in groups of 5 over the chord tones; louder and falling in the break */
+        static const int PAT[5] = { 0, 1, 2, 3, 1 };
+        int tones[4] = { c->t[0] + 12, c->t[1] + 12, c->t[2] + 12, c->t[0] + 24 };
+        int nidx = ph < 56 ? PAT[step % 5] : 3 - (ph - 56) % 4;
+        tap(tp, t, STEP - 60, tones[nidx], ph < 56 ? 0.10f : 0.17f);
+    }
+    /* amp: tighten the lows, drive hard, cabinet roll-off. Two passes so the loop seam has warm filter state. */
+    float hp1 = 0, hx = 0, lp1 = 0, lp2 = 0, hp2 = 0, hx2 = 0;
+    const float aHP = 1.0f - expf(-(float)PI2 * 140.0f / SR), aLP = 1.0f - expf(-(float)PI2 * 3600.0f / SR), aHP2 = 1.0f - expf(-(float)PI2 * 60.0f / SR);
+    for (int pass = 0; pass < 2; pass++)
+        for (int i = 0; i < NS; i++) {
+            float x = gtr[i];
+            hp1 += (x - hp1) * aHP; float tight = x - hp1;               /* pre-drive high-pass: no flub */
+            float y = tanhf(tight * 22.0f);
+            lp1 += (y - lp1) * aLP; lp2 += (lp1 - lp2) * aLP;
+            hp2 += (lp2 - hp2) * aHP2; float o = lp2 - hp2;
+            (void)hx; (void)hx2;
+            if (pass) gtr[i] = o;
+        }
+    /* bass guitar under the chugs: the same notes an octave down, clean-ish */
+    svf bf = { 0, 0 };
+    for (int step = 0; step < BARS * 16; step++) {
+        int ph = step % 64; if (ph >= 56 && (ph - 56) % 3) continue;
+        int g7 = ph % 7; if (ph < 56 && !GRP[g7]) continue;
+        const chord *c = PROG[step / 16]; int root = c->root; while (root < 26) root += 12; while (root > 37) root -= 12;
+        sid_bass(gtr, (long)step * STEP, STEP * 7 / 10, ph < 56 && GRP[g7] == 1 ? 26 : root, 0, 0.16f, 0.2, 0.1, &bf);
+    }
+    for (int i = 0; i < NS; i++) out[i] += gtr[i] * 0.55f + dr[i] * 0.55f + tp[i];
+    free(gtr); free(dr); free(tp);
+}
+
 static void render_layers(float **F) {
     /* bass rows: octave offset, accent (0..1), slide-from-previous */
     static const struct { int o; float acc; int slide; } BR[16] = {
         {0,1,0},{12,0,0},{0,.4f,0},{0,0,1},{12,.8f,0},{0,0,0},{7,.5f,1},{0,0,0},
         {0,1,0},{12,0,0},{0,.4f,0},{12,.3f,1},{0,.8f,0},{7,0,0},{12,.6f,1},{10,.2f,1} };
-    svf bf = { 0, 0 }, af = { 0, 0 };
+    svf bf = { 0, 0 };
     for (int bar = 0; bar < BARS; bar++) {
         const chord *c = PROG[bar];
         long b0 = (long)bar * BAR;
@@ -172,11 +268,8 @@ static void render_layers(float **F) {
             long t = b0 + (long)s * STEP;
             double m = c->root + 12 + BR[s].o;
             sid_bass(F[L_BASS], t, STEP * 8 / 10, m, BR[s].slide ? prev : 0, 0.22f, BR[s].acc, 0.55, &bf);
-            /* feeding: acid - same line, much more resonance and accent */
-            sid_bass(F[L_FEED], t, STEP * 7 / 10, m, BR[s].slide ? prev : 0, 0.13f, 0.6 + 0.4 * BR[s].acc, 0.18, &af);
             prev = m;
             hat(F[L_HATS], t, (s & 1) ? 0.35f : ((s & 2) ? 0.9f : 0.55f), 0);
-            if ((s & 3) == 0) kick(F[L_FEED], t, 0.6f);
         }
         /* tracker 0xy chord arpeggio: two stabs per bar, held, cycling every tick */
         for (int half = 0; half < 2; half++) {
@@ -193,9 +286,7 @@ static void render_layers(float **F) {
         kick(F[L_DRUMS], b0, 0.85f); kick(F[L_DRUMS], b0 + STEP * 6, 0.4f); kick(F[L_DRUMS], b0 + STEP * 8, 0.8f); kick(F[L_DRUMS], b0 + STEP * 11, 0.45f);
         snare(F[L_DRUMS], b0 + STEP * 4, 0.42f); snare(F[L_DRUMS], b0 + STEP * 12, 0.42f);
         hat(F[L_DRUMS], b0 + STEP * 14, 0.7f, 1);
-        if ((bar & 3) == 3) for (int s = 8; s < 16; s++) snare(F[L_FEED], b0 + STEP * s, 0.12f + 0.04f * (s - 8));
         if (bar == 7 || bar == 15) for (int s = 12; s < 16; s++) snare(F[L_DRUMS], b0 + STEP * s, 0.15f + 0.06f * (s - 12));
-        if (bar & 1) riser(F[L_FEED], b0 + STEP * 8, STEP * 8, 0.3f);
         /* strings: slow PWM pad */
         for (int k = 0; k < 3; k++) pulse_note(F[L_PAD], b0 + k * 53, BAR - 300, c->t[k], 0.04f, 0.3, 0.8, 0.85, 0.06, 0, 0.18);
         /* sonar + bells */
@@ -203,6 +294,7 @@ static void render_layers(float **F) {
         fm_bell(F[L_SONAR], b0 + STEP * 6, c->t[2] + 24, 0.08f, 0.9);
         fm_bell(F[L_SONAR], b0 + STEP * 14, c->t[1] + 24, 0.06f, 0.9);
     }
+    render_feed(F[L_FEED]);
     /* lead: 25% pulse with PWM, vibrato, slides; tracker echo at 3/16 */
     float *lead = (float *)calloc((size_t)NS, sizeof(float));
     if (lead) {
@@ -295,13 +387,15 @@ int chum_music_render(void) {
     float *F[NL];
     for (int l = 0; l < NL; l++) { F[l] = (float *)calloc((size_t)NS, sizeof(float)); if (!F[l]) return 0; }
     render_layers(F);
-    float peak = 1e-6f;
-    for (int i = 0; i < NS; i++) { float s = 0; for (int l = 0; l < NL; l++) s += fabsf(F[l][i]); if (s > peak) peak = s; }
+    float peak = 1e-6f, fpk = 1e-6f;
+    for (int i = 0; i < NS; i++) { float s = 0; for (int l = 0; l < NL; l++) if (l != L_FEED) s += fabsf(F[l][i]); if (s > peak) peak = s;
+                                   if (fabsf(F[L_FEED][i]) > fpk) fpk = fabsf(F[L_FEED][i]); }
     float sc = 0.95f * 32767.0f / peak;
     for (int l = 0; l < NL; l++) {
         LAY[l] = (int16_t *)malloc((size_t)NS * sizeof(int16_t));
         if (!LAY[l]) return 0;
-        for (int i = 0; i < NS; i++) LAY[l][i] = (int16_t)lrintf(F[l][i] * sc);
+        float k = l == L_FEED ? FEED_PEAK * 32767.0f / fpk : sc;          /* the riff is normalised on its own */
+        for (int i = 0; i < NS; i++) LAY[l][i] = (int16_t)lrintf(F[l][i] * k);
         free(F[l]);
     }
     render_sounds();
@@ -398,14 +492,14 @@ void chum_music_mix(int16_t *out, int frames) {
         float L = 0, R = 0;
         for (int l = 0; l < NL; l++) {
             float s = LAY[l][g_pos] * (1.0f / 32768.0f) * g_gain[l];
-            if (l == L_FEED) s *= 1.0f - 0.35f * bl * (0.5f + 0.5f * sinf((float)(PI2 * 1.19 * g_clock / SR)));
+            if (l == L_FEED) s *= 1.0f - 0.15f * bl * (0.5f + 0.5f * sinf((float)(PI2 * 1.19 * g_clock / SR)));
             macc[l] += s * s;
             L += s * (PAN[l] <= 0 ? 1.0f : 1.0f - PAN[l]); R += s * (PAN[l] >= 0 ? 1.0f : 1.0f + PAN[l]);
         }
         if (bl > 0.01f) {
-            float drive = 1.0f + 3.5f * bl;
+            float drive = 1.0f + 1.5f * bl;
             L = tanhf(L * drive) / drive * (1.0f + bl); R = tanhf(R * drive) / drive * (1.0f + bl);
-            float q = 256.0f * (1.0f - 0.85f * bl) + 16.0f; L = roundf(L * q) / q; R = roundf(R * q) / q;
+            float q = 256.0f * (1.0f - 0.5f * bl) + 48.0f; L = roundf(L * q) / q; R = roundf(R * q) / q;
         }
         if (w > 0.01f) {
             float fc = 9000.0f + (900.0f + 1600.0f * (0.5f + 0.5f * sinf((float)(PI2 * 0.11 * g_clock / SR))) - 9000.0f) * w;
@@ -422,7 +516,7 @@ void chum_music_mix(int16_t *out, int frames) {
             float f = g_gl_left < 200 ? g_gl_left / 200.0f : 1.0f;
             L = g_rl[idx] * f + L * (1 - f); R = g_rr[idx] * f + R * (1 - f); g_gl_ofs++; g_gl_left--;
         } else { g_rl[g_rp] = L; g_rr[g_rp] = R; g_rp = (g_rp + 1) % RING; }
-        L *= g_duck * g_master * 1.45f; R *= g_duck * g_master * 1.45f;      /* this score sits lower than 1.7: lift it back to ~0.25 */
+        L *= g_duck * g_master * 1.04f; R *= g_duck * g_master * 1.04f;      /* this score sits lower than 1.7: lift it back to ~0.25 */
         lacc += L * L + R * R;
         vlock();
         for (int v = 0; v < NV; v++) {

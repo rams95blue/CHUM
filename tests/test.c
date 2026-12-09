@@ -145,6 +145,24 @@ int main(void) {
       CHECK(!memcmp(mock_km(0, 0), X98HE_MATRIX, 512), "layer equals the factory layout again");
       CHECK(app_list_remaps(a) == 0, "no remaps left"); }
 
+    puts("[profiles]");
+    {
+        a->ry.dry_run = 0; ry_set_profile(&a->ry, 0); a->base_ok = 0;
+        app_prof pr[RY_LAYERS];
+        uint8_t z[4] = { 0, 0, 0x04, 0 }; app_remap_layer(a, 0, 9, z, 0);     /* profile 1 gets one remap so the copy is visible */
+        CHECK(app_profiles(a, pr, 1) == 0 && pr[0].ok && pr[1].ok, "4 profiles scanned, profile 1 active");
+        CHECK(app_abnt2_profile(a, 0, 2), "ABNT2 copy onto profile 3");
+        app_profiles(a, pr, 1);
+        CHECK(pr[2].abnt2 == 1 && pr[0].abnt2 == 0, "profile 3 has the Intl1 slash, profile 1 does not");
+        CHECK(pr[2].remaps == pr[0].remaps + 1, "profile 3 = profile 1 + the slash fix");
+        CHECK(app_keymap_layer(a) == 0, "active profile untouched by the copy");
+        CHECK(app_set_profile(a, 2) && app_keymap_layer(a) == 2, "switch to profile 3");
+        CHECK(!app_copy_profile(a, 1, 1), "copy onto itself refused");
+        app_set_profile(a, 0);
+        app_remap_layer(a, 0, 9, X98HE_MATRIX + 9 * 4, 0);
+        CHECK(!memcmp(mock_km(0, 0), X98HE_MATRIX, 512), "profile 1 back to factory");
+    }
+
     puts("[unknown model]");
     app_close(a); mock_device_id = 3999;
     memset(a, 0, sizeof *a); ry_init(&a->ry, NULL, logq, NULL);

@@ -28,7 +28,7 @@ int main(int argc, char **argv) {
     chum_music_sting(ST_LINK); chum_music_state(MS_LINKED); tw = 1; run(13);                /* splash, underwater */
     chum_music_sfx(SND_SNIFF, 0); run(2.5);                                                  /* SNIFF: sonar ping */
     chum_music_sfx(SND_INJECT, 0); run(0.5);
-    chum_music_state(MS_FEEDING); tb = 1; run(6);                                           /* write: the shark feeds */
+    chum_music_state(MS_FEEDING); tb = 1; run(9);                                           /* write: the shark feeds */
     tb = 0; chum_music_sting(ST_OK); chum_music_state(MS_LINKED); run(4);
     chum_music_sfx(SND_TAB, 0); chum_music_state(MS_SNEAK); run(2);                          /* REMAP tab */
     chum_music_sfx(SND_PICK, 0); run(1.2); chum_music_sting(ST_SWAP); run(2.5);             /* pick, swap */

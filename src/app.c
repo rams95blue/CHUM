@@ -221,16 +221,15 @@ static int verify_layer(app_t *a, int layer, const uint8_t *want, const int *pos
         if (memcmp(now + poss[i] * 4, want + poss[i] * 4, 4)) { L("Verify FAILED at pos %d - the keyboard kept its old action.", poss[i]); return 0; }
     return 1;
 }
-int app_remap(app_t *a, int pos, const uint8_t cfg[4], int force) {
-    if (pos < 0 || pos >= RY_POS) return 0;
+int app_remap_layer(app_t *a, int layer, int pos, const uint8_t cfg[4], int force) {
+    if (pos < 0 || pos >= RY_POS || layer < 0 || layer >= RY_LAYERS) return 0;
     if (!app_gate(a, CAP_KEYMAP)) return 0;
-    int layer = app_keymap_layer(a);
     uint8_t km[RY_POS * 4];
-    if (!app_read_layer(a, km)) return 0;
+    if (!ry_get_keymatrix(&a->ry, layer, 0, km)) { L("Could not read the key matrix."); return 0; }
     uint8_t *slot = km + pos * 4;
     char from[48], to[48], nm[32];
     app_pos_name(a, pos, nm, sizeof nm); app_action_name(slot, from, sizeof from); app_action_name(cfg, to, sizeof to);
-    if (!memcmp(slot, cfg, 4)) { L("%s already types %s - nothing to do.", nm, to); return 1; }
+    if (!memcmp(slot, cfg, 4)) { L("%s already types %s on profile %d - nothing to do.", nm, to, layer + 1); return 1; }
     int is_fn = slot[0] == 10 && slot[1] == 1, to_fn = cfg[0] == 10 && cfg[1] == 1;
     if (is_fn && !to_fn && count_fn(km) <= 1 && !force) {
         L("Refusing: %s is the only Fn key - remapping it would lose the Fn layer (CLI: add --force; the window asks first).", nm);
@@ -241,6 +240,81 @@ int app_remap(app_t *a, int pos, const uint8_t cfg[4], int force) {
     if (!put_key(a, layer, pos, cfg) || !verify_layer(a, layer, km, &pos, 1)) return 0;
     L("%s %s: %s -> %s  (profile %d)", a->ry.dry_run ? "[dry run] would remap" : "remapped", nm, from, to, layer + 1);
     a->base_ok = 0;
+    return 1;
+}
+int app_remap(app_t *a, int pos, const uint8_t cfg[4], int force) { return app_remap_layer(a, app_keymap_layer(a), pos, cfg, force); }
+
+/* ------------------------------------------------------------------ profiles */
+void app_layer_info(app_t *a, const uint8_t km[RY_POS * 4], app_prof *o) {
+    const uint8_t *def = a->ry.model ? a->ry.model->default_matrix : NULL;
+    memset(o, 0, sizeof *o); o->ok = 1;
+    for (int p = 0; p < RY_POS; p++) {
+        const uint8_t *m = km + p * 4;
+        if (def && !memcmp(m, def + p * 4, 4)) continue;
+        if (def) o->remaps++;
+        if (m[0] == 0 && m[3] == 0) {
+            if (m[1] == 0 && m[2] == 0x87) o->abnt2++;                        /* Intl1: ABNT2 '/ ?' */
+            else if (m[1] == 0x40 && m[2] == 0x14) o->abnt2++;                /* AltGr+Q: ABNT2 '/' */
+            else if (m[1] == 0 && m[2] == 0x64 && def) o->abnt2++;            /* NonUSBackslash on an ANSI board */
+            else if (m[1] == 0 && m[2] == 0x54 && def && def[p * 4 + 2] == 0x38) o->anyslash++;   /* numpad '/' on the slash key */
+        }
+    }
+}
+int app_profiles(app_t *a, app_prof out[RY_LAYERS], int print) {
+    int act = app_keymap_layer(a);
+    for (int l = 0; l < RY_LAYERS; l++) {
+        uint8_t km[RY_POS * 4];
+        memset(&out[l], 0, sizeof out[l]);
+        if (!ry_get_keymatrix(&a->ry, l, 0, km)) continue;
+        app_layer_info(a, km, &out[l]);
+    }
+    if (print) {
+        int def = a->ry.model && a->ry.model->default_matrix;
+        for (int l = 0; l < RY_LAYERS; l++) {
+            char d[96] = "";
+            if (!out[l].ok) snprintf(d, sizeof d, "(unreadable)");
+            else if (def && !out[l].remaps) snprintf(d, sizeof d, "stock layout");
+            else snprintf(d, sizeof d, def ? "%d remapped key(s)" : "custom", out[l].remaps);
+            if (out[l].abnt2) snprintf(d + strlen(d), sizeof d - strlen(d), "  +ABNT2 keys (blank in US/ANSI Windows layouts)");
+            else if (out[l].anyslash) snprintf(d + strlen(d), sizeof d - strlen(d), "  +any-layout '/'");
+            L("  profile %d%s  %s", l + 1, l == act ? " (active)" : "         ", d);
+        }
+    }
+    return act;
+}
+int app_set_profile(app_t *a, int p) {
+    if (p < 0 || p >= RY_LAYERS) { L("Profile must be 1-4."); return 0; }
+    if (!app_gate(a, CAP_OPTIONS)) return 0;
+    if (!ry_set_profile(&a->ry, p)) { L("Profile switch failed."); return 0; }
+    L("%s profile %d.", a->ry.dry_run ? "[dry run] would switch to" : "keyboard now on", p + 1);
+    a->base_ok = 0;
+    return 1;
+}
+int app_copy_profile(app_t *a, int from, int to) {
+    if (from < 0 || to < 0 || from >= RY_LAYERS || to >= RY_LAYERS || from == to) { L("Pick two different profiles (1-4)."); return 0; }
+    if (!app_gate(a, CAP_KEYMAP)) return 0;
+    uint8_t km[RY_POS * 4], now[RY_POS * 4];
+    if (!ry_get_keymatrix(&a->ry, from, 0, km)) { L("Could not read profile %d.", from + 1); return 0; }
+    if (!app_before_write(a)) return 0;
+    if (!ry_set_keymatrix(&a->ry, to, 0, km)) { L("Write failed on profile %d.", to + 1); return 0; }
+    if (!a->ry.dry_run) {
+        if (!ry_get_keymatrix(&a->ry, to, 0, now)) { L("Could not read back to verify."); return 0; }
+        if (memcmp(now, km, sizeof km)) { L("Verify FAILED - profile %d did not take the copy.", to + 1); return 0; }
+    }
+    L("%s profile %d's key map onto profile %d.", a->ry.dry_run ? "[dry run] would copy" : "copied", from + 1, to + 1);
+    a->base_ok = 0;
+    return 1;
+}
+int app_abnt2_profile(app_t *a, int from, int to) {
+    const uint8_t *names = app_names_matrix(a);
+    int slash = -1;
+    for (int p = 0; p < RY_POS && slash < 0; p++) if (names && names[p * 4] == 0 && names[p * 4 + 1] == 0 && names[p * 4 + 2] == 0x38) slash = p;
+    if (slash < 0) { L("This board has no printed '/' key in its key map - use REMAP on the key you want instead."); return 0; }
+    if (!app_copy_profile(a, from, to)) return 0;
+    const uint8_t intl1[4] = { 0, 0, 0x87, 0 };
+    if (!app_remap_layer(a, to, slash, intl1, 0)) return 0;
+    L("profile %d = ABNT2: the printed '/' key sends Intl1 ('/ ?' with Windows on Portuguese (Brazil ABNT2)).", to + 1);
+    L("profile %d is unchanged: use it with US / ANSI layouts, where Intl1 would type nothing.", from + 1);
     return 1;
 }
 int app_swap(app_t *a, int p1, int p2) {

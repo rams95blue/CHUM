@@ -4,7 +4,7 @@
 #include <string.h>
 #include "app.h"
 
-#define VERSION "1.8.0"
+#define VERSION "1.9.0"
 
 static void out(void *ctx, const char *line) { (void)ctx; puts(line); fflush(stdout); }
 
@@ -18,6 +18,7 @@ static void usage(void) {
 "  chum-cli info                         model id, firmware, polling, lighting, options\n"
 "  chum-cli keys                         key positions of the current profile\n"
 "  chum-cli remaps                       list keys that no longer type their printed legend\n"
+"  chum-cli profiles                     what each of the 4 onboard profiles holds\n"
 "  chum-cli mag [--keys SPEC]            magnetic switch settings per key\n"
 "  chum-cli backup FILE                  save everything readable to a text file\n"
 "  chum-cli privacy [--seconds N] [--show]   listen to the vendor channels while you type\n"
@@ -31,6 +32,9 @@ static void usage(void) {
 "  chum-cli rate HZ                      8000 4000 2000 1000 500 250 125\n"
 "  chum-cli debounce N\n"
 "  chum-cli profile 1-4                  switch active onboard profile\n"
+"  chum-cli copy-profile FROM TO         copy one profile's key map onto another\n"
+"  chum-cli abnt2-profile TO [--from N]  copy the active (or N) profile to TO and make it the ABNT2 one:\n"
+"                                        the printed '/' sends Intl1 there. Keep the other for US/ANSI.\n"
 "  chum-cli light MODE [--bright 0-4] [--speed 0-4] [--color RRGGBB|rainbow] [--option N]\n"
 "  chum-cli os win|mac                   Fn-row / modifier OS mode\n"
 "  chum-cli wasd-swap on|off             swap WASD and arrow keys\n"
@@ -82,7 +86,7 @@ int main(int argc, char **argv) {
 
     if (!app_open(a, pid)) return 2;
     int rc = 0;
-    if (a->ry.dry_run && strcmp(cmd, "info") && strcmp(cmd, "keys") && strcmp(cmd, "mag") && strcmp(cmd, "backup") && strcmp(cmd, "remaps") &&
+    if (a->ry.dry_run && strcmp(cmd, "info") && strcmp(cmd, "keys") && strcmp(cmd, "mag") && strcmp(cmd, "backup") && strcmp(cmd, "remaps") && strcmp(cmd, "profiles") &&
         !(strcmp(cmd, "privacy") == 0 && !flag(argc, argv, "--stream-off")))
         puts("DRY RUN - nothing will be written. Add --apply to really change the keyboard.");
     if (!a->ry.model->known && !a->ry.dry_run && strcmp(cmd, "backup") && strcmp(cmd, "privacy")) {
@@ -129,7 +133,16 @@ int main(int argc, char **argv) {
     else if (!strcmp(cmd, "profile")) {
         int p = argc >= 3 ? atoi(argv[2]) : 0;
         if (p < 1 || p > 4) { puts("Profile must be 1-4."); rc = 1; }
-        else rc = app_gate(a, CAP_OPTIONS) ? !ry_set_profile(&a->ry, p - 1) : 1;
+        else rc = app_before_write(a) ? !app_set_profile(a, p - 1) : 1;
+    }
+    else if (!strcmp(cmd, "profiles")) { app_prof pr[RY_LAYERS]; app_profiles(a, pr, 1); }
+    else if (!strcmp(cmd, "copy-profile") || !strcmp(cmd, "abnt2-profile")) {
+        int ab = !strcmp(cmd, "abnt2-profile");
+        const char *fo = opt(argc, argv, "--from");
+        int from = ab ? (fo ? atoi(fo) - 1 : app_keymap_layer(a)) : (argc >= 3 ? atoi(argv[2]) - 1 : -1);
+        int to = argc >= (ab ? 3 : 4) ? atoi(argv[ab ? 2 : 3]) - 1 : -1;
+        rc = ab ? !app_abnt2_profile(a, from, to) : !app_copy_profile(a, from, to);
+        if (!rc && ab) printf("Switch with  chum-cli profile %d --apply  when Windows is on ABNT2, and back to %d for US.\n", to + 1, from + 1);
     }
     else if (!strcmp(cmd, "light")) {
         if (argc < 3) { usage(); rc = 1; }

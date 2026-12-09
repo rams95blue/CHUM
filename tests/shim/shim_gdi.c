@@ -36,7 +36,11 @@ HGDIOBJ SelectObject(HDC d, HGDIOBJ g) {
     return old;
 }
 BOOL DeleteObject(HGDIOBJ g) { struct shim_obj *o = g; if (o && !o->stock) { if (o->type == O_BMP) free(o->px); free(o); } return 1; }
-HGDIOBJ GetStockObject(int i) { return i == NULL_BRUSH ? &S_NULLBR : i == DC_BRUSH ? &S_DCBR : i == DC_PEN ? &S_DCPEN : &S_BLACKBR; }
+static struct shim_obj *S_WHITEBR, *S_WHITEPEN;
+HGDIOBJ GetStockObject(int i) {
+    if (i == WHITE_BRUSH) { if (!S_WHITEBR) { S_WHITEBR = calloc(1, sizeof *S_WHITEBR); S_WHITEBR->type = O_BRUSH; S_WHITEBR->c = 0xFFFFFF; } return S_WHITEBR; }
+    if (i == WHITE_PEN) { if (!S_WHITEPEN) { S_WHITEPEN = calloc(1, sizeof *S_WHITEPEN); S_WHITEPEN->type = O_PEN; S_WHITEPEN->c = 0xFFFFFF; } return S_WHITEPEN; }
+    return i == NULL_BRUSH ? &S_NULLBR : i == DC_BRUSH ? &S_DCBR : i == DC_PEN ? &S_DCPEN : &S_BLACKBR; }
 HBRUSH CreateSolidBrush(COLORREF c) { struct shim_obj *o = calloc(1, sizeof *o); o->type = O_BRUSH; o->c = c; return o; }
 int ExcludeClipRect(HDC d, int a, int b, int c, int e) { (void)d; (void)a; (void)b; (void)c; (void)e; return 1; }
 HPEN CreatePen(int s, int w, COLORREF c) { (void)s; (void)w; struct shim_obj *o = calloc(1, sizeof *o); o->type = O_PEN; o->c = c; return o; }
@@ -194,9 +198,10 @@ static int drawt(HDC d, unsigned *b, int n, RECT *r, UINT fl) {
             int e = i, lastsp = -1;
             while (e < n && b[e] != '\n' && e - i < maxc) { if (b[e] == ' ') lastsp = e; e++; }
             if (e < n && b[e] != '\n' && lastsp > i) e = lastsp;
-            textw(d, r->left, y, b + i, e - i); y += f->h + 2;
+            if (!(fl & 0x400)) textw(d, r->left, y, b + i, e - i); y += f->h + 2;
             i = e; if (i < n && (b[i] == '\n' || b[i] == ' ')) i++;
         }
+        if (fl & 0x400) r->bottom = y;
         return y - r->top;
     }
     if ((fl & DT_END_ELLIPSIS) && n > maxc && maxc > 3) { n = maxc; b[n - 1] = b[n - 2] = b[n - 3] = '.'; }
@@ -205,7 +210,7 @@ static int drawt(HDC d, unsigned *b, int n, RECT *r, UINT fl) {
     if (fl & DT_VCENTER) y = r->top + (r->bottom - r->top - f->h) / 2;
     textw(d, x, y, b, n); return f->h;
 }
-int DrawTextA(HDC d, LPCSTR s, int n, RECT *r, UINT fl) { unsigned b[512]; if (n < 0) n = (int)strlen(s); if (n > 512) n = 512; for (int i = 0; i < n; i++) b[i] = (unsigned char)s[i]; return drawt(d, b, n, r, fl); }
+int DrawTextA(HDC d, LPCSTR s, int n, RECT *r, UINT fl) { unsigned b[1200]; if (n < 0) n = (int)strlen(s); if (n > 1200) n = 1200; for (int i = 0; i < n; i++) b[i] = (unsigned char)s[i]; return drawt(d, b, n, r, fl); }
 int DrawTextW(HDC d, LPCWSTR s, int n, RECT *r, UINT fl) { unsigned b[512]; if (n < 0) n = (int)wcslen(s); if (n > 512) n = 512; for (int i = 0; i < n; i++) b[i] = (unsigned)s[i]; return drawt(d, b, n, r, fl); }
 BOOL GetTextExtentPoint32A(HDC d, LPCSTR s, int n, SIZE *z) { (void)s; z->cx = n * fa(d)->w; z->cy = fa(d)->h; return 1; }
 BOOL GetTextExtentPoint32W(HDC d, LPCWSTR s, int n, SIZE *z) { (void)s; z->cx = n * fa(d)->w; z->cy = fa(d)->h; return 1; }
@@ -237,3 +242,10 @@ void shim_save_ppm(HDC d, const char *path) {
     for (int i = 0; i < b->w * b->h; i++) { uint32_t c = b->px[i]; unsigned char p[3] = { (unsigned char)(c >> 16), (unsigned char)(c >> 8), (unsigned char)c }; fwrite(p, 1, 3, f); }
     fclose(f);
 }
+
+HKL GetKeyboardLayout(DWORD t) { (void)t; return (HKL)(uintptr_t)0x04090409; }        /* preview: US */
+DWORD GetWindowThreadProcessId(HWND h, DWORD *p) { (void)h; if (p) *p = 1; return 1; }
+UINT MapVirtualKeyExW(UINT sc, UINT t, HKL k) { (void)t; (void)k; return sc == 0x73 ? 0xC1 : sc == 0x10 ? 'Q' : 0; }
+int ToUnicodeEx(UINT vk, UINT sc, const BYTE *ks, WCHAR *b, int n, UINT f, HKL k) { (void)sc; (void)f; (void)k; (void)n;
+    if (vk == 0xC1) return 0; if (vk == 'Q') { if (ks[VK_MENU]) return 0; b[0] = 'q'; return 1; } return 0; }
+BOOL GetCursorPos(POINT *p) { p->x = -100; p->y = -100; return 1; }

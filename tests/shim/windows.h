@@ -140,6 +140,8 @@ enum { WM_CREATE = 1, WM_DESTROY = 2, WM_SIZE = 5, WM_PAINT = 0xF, WM_CLOSE = 0x
 
 /* GDI */
 #define NULL_BRUSH 5
+#define WHITE_BRUSH 0
+#define WHITE_PEN 6
 #define BLACK_BRUSH 4
 #define DC_BRUSH 18
 #define DC_PEN 19
@@ -167,6 +169,10 @@ enum { WM_CREATE = 1, WM_DESTROY = 2, WM_SIZE = 5, WM_PAINT = 0xF, WM_CLOSE = 0x
 #define DT_VCENTER 4
 #define DT_SINGLELINE 0x20
 #define DT_WORDBREAK 0x10
+#define DT_CALCRECT 0x400
+#define MAPVK_VSC_TO_VK 1
+#define VK_LCONTROL 0xA2
+#define VK_RMENU 0xA5
 #define DT_NOPREFIX 0x800
 #define DT_END_ELLIPSIS 0x8000
 
@@ -200,6 +206,8 @@ BOOL AlphaBlend(HDC, int, int, int, int, HDC, int, int, int, int, BLENDFUNCTION)
 BOOL TextOutA(HDC, int, int, LPCSTR, int); BOOL TextOutW(HDC, int, int, LPCWSTR, int);
 int DrawTextA(HDC, LPCSTR, int, RECT *, UINT); int DrawTextW(HDC, LPCWSTR, int, RECT *, UINT);
 BOOL GetTextExtentPoint32A(HDC, LPCSTR, int, SIZE *); BOOL GetTextExtentPoint32W(HDC, LPCWSTR, int, SIZE *);
+typedef void *HKL; HKL GetKeyboardLayout(DWORD); DWORD GetWindowThreadProcessId(HWND, DWORD *); UINT MapVirtualKeyExW(UINT, UINT, HKL); int ToUnicodeEx(UINT, UINT, const BYTE *, WCHAR *, int, UINT, HKL);
+BOOL GetCursorPos(POINT *);
 BOOL GdiFlush(void); HDC GetDC(HWND); int ReleaseDC(HWND, HDC); int GetDeviceCaps(HDC, int);
 HANDLE LoadImageA(HINSTANCE, LPCSTR, UINT, int, int, UINT); HRSRC FindResourceA(HMODULE, LPCSTR, LPCSTR);
 HGLOBAL LoadResource(HMODULE, HRSRC); void *LockResource(HGLOBAL);

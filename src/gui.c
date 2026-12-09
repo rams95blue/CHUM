@@ -643,7 +643,7 @@ static void paint_header(HDC dc, RECT cr) {
 
 /* ------------------------------------------------------------------ INFO line + sine scroller */
 static const char SCROLL[] =
-    "      CHUM v1.5 ... REMAP tab: click a key, click another, they swap ... the score follows what you do ... ... a little bait for the shark tank ... magnetic switch trainer for RY5088 keyboards ... "
+    "      CHUM v1.6 ... greetings to every tracker, cracker and keygen composer who made the 90s sound like this ... REMAP tab: click a key, click another, they swap ... ... a little bait for the shark tank ... magnetic switch trainer for RY5088 keyboards ... "
     "rapid trigger  *  actuation  *  release  *  dead zones  *  8 kHz polling  *  lighting  *  backups ... "
     "no telemetry, no installer, no updater, no autostart, no firmware flashing ... "
     "everything is read first, backed up, then written and verified ... "

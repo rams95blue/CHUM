@@ -1,4 +1,4 @@
-# CHUM v1.5
+# CHUM v1.6
 <p align="center">
   <img src="docs/1.png">
   <img src="docs/2.png">
@@ -41,17 +41,17 @@ There's no installer, internet access, updater, autostart, background process or
     - **READ-ONLY:** YC500-chip boards, where CHUM never writes.
   - Once linked, the button becomes **[ CUT THE LINE ]**. It closes the USB channel and the tank goes back to blue. Nothing is written.
 - **[?]:** README.NFO, the full guide.
-- **[♫]:** the built-in score, synthesised in code at startup (no files, no network). **On by default at 25% volume.** Click to toggle. It's an **adaptive** score in a school-band style (tuba, marimba, glockenspiel, clavinet, funky drums), and it follows what CHUM is doing:
+- **[♫]:** the built-in score, synthesised in code at startup (no files, no network). **On by default at 25% volume.** Click to toggle. It's an original **old-school cracktro / keygen tune** in tracker style: pulse-wave lead with vibrato and echo, fast tracker arpeggios, a pumping octave bass, a PWM pad and chip-noise drums. It's **adaptive** and follows what CHUM is doing:
 
   | When | What you hear |
   |---|---|
-  | Offline | Tuba, light drums and clavinet: sneaking around. |
-  | Link up | A rising glockenspiel cue, then the full band and the glockenspiel theme. |
-  | Writing to the keyboard | A "dun!" hit, then timpani, brass stabs and shaker until it's done. |
-  | Write OK / swap / failed | Two bells / a xylophone "swap" / a sad trombone. |
-  | REMAP tab | Tiptoe music: pizzicato and woodblock. |
-  | TEST tab | Just the bed. **Every key you press plays a glockenspiel note.** |
-  | Cut the line | A falling xylophone and slide whistle; back to the sneaky groove. |
+  | Offline | The intro: pumping bass, tracker arps, light drums and the lead. |
+  | Link up | An upward arp sweep (the "cracked!" moment), then full drums and the PWM pad. |
+  | Writing to the keyboard | A low hit, then four-on-the-floor, a noise riser and 32nd-note arps until it's done. |
+  | Write OK / swap / failed | Two bleeps / a blip-blop / a buzzy "access denied" drop. |
+  | REMAP tab | Blips and ticks over the bass. |
+  | TEST tab | Bass and arps only. **Every key you press plays a chip bleep.** |
+  | Cut the line | A power-down dive, then back to the intro. |
   | CHUM not focused, or a prompt open | Muffled and quieter, until you come back. |
 
   Layer changes land on the beat, so the music never cuts mid-phrase.

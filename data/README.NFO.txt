@@ -5,7 +5,7 @@
   ╚██████╗██║  ██║╚██████╔╝██║ ╚═╝ ██║
    ╚═════╝╚═╝  ╚═╝ ╚═════╝ ╚═╝     ╚═╝
 
-        C H U M   v1.5   ::   magnetic switch trainer for RY5088 keyboards
+        C H U M   v1.6   ::   magnetic switch trainer for RY5088 keyboards
         ─────────────────────────────────────────────────────────────────
         chum (n.): the bloody bait thrown in the water to pull sharks in.
         this one is for the Attack Shark crowd... and 500+ other boards.
@@ -40,7 +40,10 @@
                  (inject, transmit, kill stream, restore). a paler red,
                  PHANTOM FEED, means the write is a DRY RUN simulation.
  [ CUT THE LINE ] closes the USB channel; the water clears back to blue.
- MUSIC ......... on by default at 25% volume, synthesised in code at start.
+ MUSIC ......... on by default at 25% volume, synthesised in code at start:
+                 an old-school keygen tune (pulse lead, tracker arps, chip
+                 drums) that changes with what you do - link, write, remap,
+                 test (your keys play bleeps), success, failure.
                  the note button in the top bar toggles it.
 
 ╔══════════════════════════════════════════════════════════════════════════╗
